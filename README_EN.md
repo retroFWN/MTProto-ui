@@ -4,7 +4,7 @@
 
 **Modern web panel for managing Telegram MTProto proxy servers**
 
-[![Go](https://img.shields.io/badge/Go-1.23-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white)](https://www.docker.com/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Telegram](https://img.shields.io/badge/Telegram-Bot-26A5E4?logo=telegram&logoColor=white)](#-telegram-bot)
@@ -66,7 +66,7 @@ http://YOUR_SERVER_IP:8080
 
 | | Official (C) | telemt (Rust) |
 |---|:---:|:---:|
-| **Image** | `telegrammessenger/proxy` | `whn0thacked/telemt-docker` |
+| **Image** | `telegrammessenger/proxy` | `telemt-local` (built from source) |
 | **Fake TLS** | v1 | v2 |
 | **Per-user stats** | :x: | :white_check_mark: |
 | **Management API** | :x: | :white_check_mark: |
@@ -81,11 +81,10 @@ http://YOUR_SERVER_IP:8080
 
 | Command | Description |
 |---|---|
-| `/proxies` | List proxy servers |
-| `/connect <id>` | Get connection links |
-| `/status <id>` | Proxy status & clients |
-| `/addclient <pid> <name> [gb] [days]` | Create client |
-| `/delclient <pid> <cid>` | Delete client |
+| `/start` | Main menu with inline proxy & client management |
+| `/help` | Open main menu |
+
+Using the interactive inline keyboard you can view proxy list & status, start/stop/restart proxies, list/create clients (with traffic limit & expiry), reset traffic, toggle enabled state, and delete clients.
 
 ## Configuration
 

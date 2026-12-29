@@ -1,6 +1,7 @@
 package web
 
 import (
+	"log"
 	"path/filepath"
 
 	"mtproxy-panel/auth"
@@ -14,20 +15,30 @@ func NewRouter(cfg *config.Config) *gin.Engine {
 
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.Default()
+	r.MaxMultipartMemory = 4 << 20 // 4 MiB
+
+	if err := r.SetTrustedProxies(cfg.TrustedProxies); err != nil {
+		log.Printf("Warning: failed to set trusted proxies: %v", err)
+	}
+
+	r.Use(SecurityHeaders())
 
 	r.LoadHTMLGlob(filepath.Join(cfg.BaseDir, "templates", "*"))
 	r.Static("/static", filepath.Join(cfg.BaseDir, "static"))
+
+	// Health check
+	r.GET("/healthz", HealthCheck)
 
 	// Public pages
 	r.GET("/", LoginPage)
 
 	// Auth API
 	r.POST("/api/login", LoginRateLimit(), Login(cfg))
-	r.POST("/api/logout", Logout)
+	r.POST("/api/logout", Logout(cfg))
 
 	// Protected pages
 	pages := r.Group("/panel")
-	pages.Use(PageAuth())
+	pages.Use(PageAuth(cfg))
 	{
 		pages.GET("", DashboardPage)
 		pages.GET("/proxies", ProxiesPage)
@@ -36,14 +47,14 @@ func NewRouter(cfg *config.Config) *gin.Engine {
 
 	// Protected API
 	api := r.Group("/api")
-	api.Use(APIAuth(), CSRFProtection())
+	api.Use(APIAuth(), CSRFProtection(cfg))
 	{
 		api.POST("/change-password", ChangePassword)
 
 		api.GET("/system/status", SystemStatus)
 
 		api.GET("/proxies", ListProxies)
-		api.POST("/proxies", CreateProxy)
+		api.POST("/proxies", CreateProxy(cfg))
 		api.PUT("/proxies/:id", UpdateProxy)
 		api.DELETE("/proxies/:id", DeleteProxy)
 		api.POST("/proxies/:id/start", StartProxyHandler)
@@ -61,9 +72,9 @@ func NewRouter(cfg *config.Config) *gin.Engine {
 
 		api.GET("/settings", GetSettings)
 		api.POST("/settings", UpdateSettings)
-		api.POST("/pull-image", PullImageHandler)
+		api.POST("/pull-image", PullImageHandler(cfg))
 
-		api.GET("/backends", ListBackends)
+		api.GET("/backends", ListBackends(cfg))
 
 		api.POST("/upload-cert", UploadCert(cfg))
 		api.DELETE("/custom-cert", DeleteCert(cfg))

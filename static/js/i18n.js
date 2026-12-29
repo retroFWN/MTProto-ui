@@ -178,8 +178,14 @@ const translations = {
     ssl_select_files: 'Select both certificate and key files',
     ssl_restart_needed: 'Restart required to apply',
     ssl_confirm_delete: 'Delete custom certificate?',
+    days_7: '7d',
+    days_30: '30d',
+    days_90: '90d',
+    days_365: '365d',
+    err_invalid_port: 'Please enter a valid port number',
+    err_fill_fields: 'Please fill in all required fields',
     settings_about_title: 'About',
-    settings_about_text: 'MTProxy Panel v1.2.0<br>MTProto Proxy management panel inspired by 3x-ui.<br>Built with Go + Gin + SQLite.',
+    settings_about_text: 'MTProxy Panel v1.3.0<br>MTProto Proxy management panel inspired by 3x-ui.<br>Built with Go + Gin + SQLite.',
     toast_engine_saved: 'Proxy engine updated',
     saved_status: 'Saved!',
     toast_settings_saved: 'Settings saved',
@@ -388,8 +394,14 @@ const translations = {
     ssl_select_files: 'Выберите оба файла: сертификат и ключ',
     ssl_restart_needed: 'Требуется перезапуск для применения',
     ssl_confirm_delete: 'Удалить свой сертификат?',
+    days_7: '7д',
+    days_30: '30д',
+    days_90: '90д',
+    days_365: '365д',
+    err_invalid_port: 'Введите корректный номер порта',
+    err_fill_fields: 'Заполните все обязательные поля',
     settings_about_title: 'О панели',
-    settings_about_text: 'MTProxy Panel v1.2.0<br>Панель управления MTProto прокси, вдохновлённая 3x-ui.<br>Go + Gin + SQLite.',
+    settings_about_text: 'MTProxy Panel v1.3.0<br>Панель управления MTProto прокси, вдохновлённая 3x-ui.<br>Go + Gin + SQLite.',
     toast_engine_saved: 'Движок обновлён',
     saved_status: 'Сохранено!',
     toast_settings_saved: 'Настройки сохранены',
@@ -598,8 +610,14 @@ const translations = {
     ssl_select_files: '请选择证书和密钥文件',
     ssl_restart_needed: '需要重启以生效',
     ssl_confirm_delete: '删除自定义证书？',
+    days_7: '7天',
+    days_30: '30天',
+    days_90: '90天',
+    days_365: '365天',
+    err_invalid_port: '请输入有效的端口号',
+    err_fill_fields: '请填写所有必填字段',
     settings_about_title: '关于',
-    settings_about_text: 'MTProxy 面板 v1.2.0<br>受 3x-ui 启发的 MTProto 代理管理面板。<br>Go + Gin + SQLite 构建。',
+    settings_about_text: 'MTProxy 面板 v1.3.0<br>受 3x-ui 启发的 MTProto 代理管理面板。<br>Go + Gin + SQLite 构建。',
     toast_engine_saved: '引擎已更新',
     saved_status: '已保存！',
     toast_settings_saved: '设置已保存',
@@ -656,7 +674,9 @@ function applyI18n() {
     el.placeholder = t(el.dataset.i18nPlaceholder);
   });
   document.querySelectorAll('[data-i18n-title]').forEach(el => {
-    el.title = t(el.dataset.i18nTitle);
+    if (el !== document.documentElement) {
+      el.title = t(el.dataset.i18nTitle);
+    }
   });
   // Page title
   const titleKey = document.documentElement.dataset.i18nTitle;

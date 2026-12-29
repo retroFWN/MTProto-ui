@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Settings — MTProxy Panel</title>
     <link href="/static/css/style.css" rel="stylesheet">
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css" rel="stylesheet">
     <style>
         .backend-cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
         @media (max-width: 768px) { .backend-cards { grid-template-columns: 1fr; } }
@@ -41,7 +41,7 @@
     <div id="toast" class="toast"></div>
 
     <div class="sidebar">
-        <div class="sidebar-brand"><i class="fas fa-paper-plane"></i><div><div class="name" data-i18n="app_name"></div><div class="ver">v1.2.0</div></div></div>
+        <div class="sidebar-brand"><i class="fas fa-paper-plane"></i><div><div class="name" data-i18n="app_name"></div><div class="ver">v1.3.0</div></div></div>
         <nav>
             <a href="/panel"><i class="fas fa-chart-line"></i> <span data-i18n="nav_dashboard"></span></a>
             <a href="/panel/proxies"><i class="fas fa-server"></i> <span data-i18n="nav_proxies"></span></a>
@@ -94,7 +94,7 @@
             <div class="grid grid-2">
                 <div><label data-i18n="label_panel_domain"></label><input type="text" id="setting-panel_domain" data-i18n-placeholder="placeholder_panel_domain"></div>
             </div>
-            <button class="btn btn-primary mt-4" onclick="saveSettings()"><i class="fas fa-save mr-1"></i> <span data-i18n="btn_save_restart"></span></button>
+            <button class="btn btn-primary mt-4" onclick="saveSSLSettings()"><i class="fas fa-save mr-1"></i> <span data-i18n="btn_save_restart"></span></button>
 
             <!-- Divider -->
             <div class="section-divider mt-4">
@@ -132,7 +132,7 @@
             <div class="grid grid-2">
                 <div><label data-i18n="label_server_ip"></label><input type="text" id="setting-server_ip" data-i18n-placeholder="placeholder_server_ip"></div>
             </div>
-            <button class="btn btn-primary mt-4" onclick="saveSettings()"><i class="fas fa-save mr-1"></i> <span data-i18n="btn_save_settings"></span></button>
+            <button class="btn btn-primary mt-4" onclick="savePanelSettings()"><i class="fas fa-save mr-1"></i> <span data-i18n="btn_save_settings"></span></button>
         </div>
 
         <!-- Telegram Bot -->
@@ -187,10 +187,10 @@
 
                 card.innerHTML = `
                     <div class="check-mark"><i class="fas fa-check"></i></div>
-                    <h4>${b.name}</h4>
-                    <span class="backend-lang ${langClass}">${b.lang}</span>
-                    <p class="backend-desc">${t(b.description)}</p>
-                    <div class="backend-image">Docker: <code>${b.image}</code></div>
+                    <h4>${esc(b.name)}</h4>
+                    <span class="backend-lang ${langClass}">${esc(b.lang)}</span>
+                    <p class="backend-desc">${esc(t(b.description))}</p>
+                    <div class="backend-image">Docker: <code>${esc(b.image)}</code></div>
                     <ul class="feature-list">${featuresHTML}</ul>
                 `;
                 container.appendChild(card);
@@ -225,19 +225,27 @@
         } catch (e) { console.error(e); }
     }
 
-    async function saveSettings() {
-        const data = {};
-        document.querySelectorAll('[id^="setting-"]').forEach(el => {
-            data[el.id.replace('setting-', '')] = el.value;
-        });
+    async function saveSSLSettings() {
+        const data = { panel_domain: document.getElementById('setting-panel_domain').value.trim() };
+        try { await api('/api/settings', { method: 'POST', body: JSON.stringify(data) }); toast(t('toast_settings_saved')); } catch (e) { toast(e.message, 'error'); }
+    }
+
+    async function savePanelSettings() {
+        const data = { server_ip: document.getElementById('setting-server_ip').value.trim() };
         try { await api('/api/settings', { method: 'POST', body: JSON.stringify(data) }); toast(t('toast_settings_saved')); } catch (e) { toast(e.message, 'error'); }
     }
 
     async function changePassword() {
+        const oldPassword = document.getElementById('oldPassword').value;
+        const newPassword = document.getElementById('newPassword').value;
+        if (!oldPassword || !newPassword) {
+            toast(t('err_fill_fields'), 'error');
+            return;
+        }
         try {
             await api('/api/change-password', { method: 'POST', body: JSON.stringify({
-                old_password: document.getElementById('oldPassword').value,
-                new_password: document.getElementById('newPassword').value,
+                old_password: oldPassword,
+                new_password: newPassword,
             })});
             toast(t('toast_password_updated'));
             document.getElementById('oldPassword').value = '';
@@ -248,7 +256,14 @@
     async function pullImage() {
         const s = document.getElementById('pullStatus');
         s.textContent = t('pulling_status');
-        try { await api('/api/pull-image', { method: 'POST' }); s.textContent = t('pull_done_status'); toast(t('toast_image_pulled')); } catch (e) { s.textContent = t('pull_failed_status'); toast(e.message, 'error'); }
+        try {
+            await api('/api/pull-image', { method: 'POST', body: JSON.stringify({ backend: selectedBackend }) });
+            s.textContent = t('pull_done_status');
+            toast(t('toast_image_pulled'));
+        } catch (e) {
+            s.textContent = t('pull_failed_status');
+            toast(e.message, 'error');
+        }
     }
 
     async function saveBotSettings() {
@@ -292,7 +307,7 @@
                 btn.className = 'btn btn-outline';
                 btn.style.borderColor = '';
                 btn.style.color = '';
-                status.innerHTML = res.error ? `<span style="color:var(--danger)">${res.error}</span>` : t('bot_status_stopped');
+                status.innerHTML = res.error ? `<span style="color:var(--danger)">${esc(res.error)}</span>` : esc(t('bot_status_stopped'));
             }
         } catch (e) {
             status.textContent = t('bot_status_unknown');
@@ -309,14 +324,14 @@
                 el.style.display = 'block';
                 delBtn.style.display = '';
                 if (info.error) {
-                    details.innerHTML = `<span style="color:var(--danger)">⚠ ${info.error}</span>`;
+                    details.innerHTML = `<span style="color:var(--danger)">⚠ ${esc(info.error)}</span>`;
                 } else {
                     const expired = info.expired ? ' <span style="color:var(--danger)">(expired!)</span>' : '';
                     details.innerHTML = `
-                        ✅ <b>${t('ssl_cert_installed')}</b><br>
-                        ${t('ssl_cert_domains')}: <b>${(info.domains||[]).join(', ')}</b><br>
-                        ${t('ssl_cert_issuer')}: ${info.issuer}<br>
-                        ${t('ssl_cert_valid')}: ${info.not_before} — ${info.not_after}${expired}`;
+                        ✅ <b>${esc(t('ssl_cert_installed'))}</b><br>
+                        ${esc(t('ssl_cert_domains'))}: <b>${(info.domains||[]).map(esc).join(', ')}</b><br>
+                        ${esc(t('ssl_cert_issuer'))}: ${esc(info.issuer)}<br>
+                        ${esc(t('ssl_cert_valid'))}: ${esc(info.not_before)} — ${esc(info.not_after)}${expired}`;
                 }
             } else {
                 el.style.display = 'none';

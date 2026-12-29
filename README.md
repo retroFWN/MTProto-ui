@@ -4,7 +4,7 @@
 
 **Веб-панель для управления MTProto прокси-серверами Telegram**
 
-[![Go](https://img.shields.io/badge/Go-1.23-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white)](https://www.docker.com/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Telegram](https://img.shields.io/badge/Telegram-Bot-26A5E4?logo=telegram&logoColor=white)](#-telegram-bot)
@@ -83,11 +83,10 @@ http://IP_СЕРВЕРА:8080
 
 | Команда | Описание |
 |---|---|
-| `/proxies` | Список прокси |
-| `/connect <id>` | Получить ссылки подключения |
-| `/status <id>` | Статус прокси и клиентов |
-| `/addclient <pid> <name> [gb] [days]` | Создать клиента |
-| `/delclient <pid> <cid>` | Удалить клиента |
+| `/start` | Главное меню с inline-управлением прокси и клиентами |
+| `/help` | Открыть главное меню |
+
+Через интерактивное меню бота доступны: просмотр списка и статуса прокси, запуск/остановка/перезапуск, просмотр и добавление клиентов (с лимитом трафика и сроком действия), сброс трафика, включение/отключение и удаление клиентов.
 
 ## Настройка
 

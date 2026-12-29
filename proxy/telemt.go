@@ -4,27 +4,23 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
 
-const (
-	telemtImage   = "telemt-local"
-	telemtAPIPort = 9091
-	telemtMetrics = 9090
-)
+const telemtImage = "telemt-local"
 
 // TelemtBackend wraps the telemt Rust-based MTProto proxy.
 type TelemtBackend struct{}
 
 func (b *TelemtBackend) Info() BackendInfo {
 	return BackendInfo{
-		ID:    "telemt",
-		Name:  "telemt (Rust)",
-		Lang:  "Rust",
-		Image: telemtImage,
+		ID:          "telemt",
+		Name:        "telemt (Rust)",
+		Lang:        "Rust",
+		Image:       telemtImage,
 		Description: "be_telemt_desc",
 		Features: []Feature{
 			{"be_feat_basic_proxy", true},
@@ -58,7 +54,7 @@ func generateConfigTOML(port int, clients []ClientEntry, domain string, adTag st
 	sb.WriteString("[general]\n")
 	sb.WriteString("use_middle_proxy = true\n")
 	if adTag != "" {
-		sb.WriteString(fmt.Sprintf("tag = \"%s\"\n", adTag))
+		sb.WriteString(fmt.Sprintf("tag = %s\n", strconv.Quote(adTag)))
 	}
 	sb.WriteString("log_level = \"normal\"\n\n")
 
@@ -74,28 +70,28 @@ func generateConfigTOML(port int, clients []ClientEntry, domain string, adTag st
 
 	sb.WriteString("[server]\n")
 	sb.WriteString(fmt.Sprintf("port = %d\n", port))
-	sb.WriteString(fmt.Sprintf("metrics_port = %d\n", port+20000))
+	sb.WriteString(fmt.Sprintf("metrics_port = %d\n", TelemtMetricsPort(port)))
 	sb.WriteString("metrics_whitelist = [\"127.0.0.0/8\", \"172.16.0.0/12\", \"10.0.0.0/8\", \"192.168.0.0/16\", \"::1/128\"]\n\n")
 
 	sb.WriteString("[server.api]\n")
 	sb.WriteString("enabled = true\n")
-	sb.WriteString(fmt.Sprintf("listen = \"0.0.0.0:%d\"\n", port+10000))
+	sb.WriteString(fmt.Sprintf("listen = \"0.0.0.0:%d\"\n", TelemtAPIPort(port)))
 	sb.WriteString("whitelist = [\"127.0.0.0/8\", \"172.16.0.0/12\", \"10.0.0.0/8\", \"192.168.0.0/16\", \"::1/128\"]\n\n")
 
 	sb.WriteString("[[server.listeners]]\n")
 	sb.WriteString("ip = \"0.0.0.0\"\n\n")
 
 	sb.WriteString("[censorship]\n")
-	if domain == "" {
+	if strings.TrimSpace(domain) == "" {
 		domain = "google.com"
 	}
-	sb.WriteString(fmt.Sprintf("tls_domain = \"%s\"\n", domain))
+	sb.WriteString(fmt.Sprintf("tls_domain = %s\n", strconv.Quote(domain)))
 	sb.WriteString("mask = true\n")
 	sb.WriteString("tls_emulation = true\n\n")
 
 	sb.WriteString("[access.users]\n")
 	for _, cl := range clients {
-		sb.WriteString(fmt.Sprintf("user_%d = \"%s\"\n", cl.ID, ExtractKey(cl.Secret)))
+		sb.WriteString(fmt.Sprintf("user_%d = %s\n", cl.ID, strconv.Quote(ExtractKey(cl.Secret))))
 	}
 
 	return sb.String()
@@ -105,14 +101,32 @@ func generateConfigTOML(port int, clients []ClientEntry, domain string, adTag st
 // Set via DATA_HOST_PATH env when running inside Docker (DinD via socket).
 var DataHostPath string
 
-func (b *TelemtBackend) BuildRunArgs(containerName string, port int, clients []ClientEntry, domain string, adTag string) []string {
-	// Generate config and write to data directory.
-	// Dir 0777 + file 0666: telemt API does atomic saves via .tmp files in the same dir.
-	configDir := filepath.Join("data", "telemt", containerName)
-	os.MkdirAll(configDir, 0777)
+func telemtConfigDir(containerName string) string {
+	dir := DataDir
+	if dir == "" {
+		dir = "data"
+	}
+	return filepath.Join(dir, "telemt", containerName)
+}
+
+func writeTelemtConfig(containerName string, port int, clients []ClientEntry, domain, adTag string) (string, error) {
+	configDir := telemtConfigDir(containerName)
+	if err := os.MkdirAll(configDir, 0750); err != nil {
+		return "", fmt.Errorf("failed to create telemt config dir: %w", err)
+	}
 	configPath := filepath.Join(configDir, "telemt.toml")
 	configContent := generateConfigTOML(port, clients, domain, adTag)
-	os.WriteFile(configPath, []byte(configContent), 0666)
+	if err := os.WriteFile(configPath, []byte(configContent), 0640); err != nil {
+		return "", fmt.Errorf("failed to write telemt config: %w", err)
+	}
+	return configDir, nil
+}
+
+func (b *TelemtBackend) BuildRunArgs(containerName string, port int, clients []ClientEntry, domain string, adTag string) []string {
+	configDir, err := writeTelemtConfig(containerName, port, clients, domain, adTag)
+	if err != nil {
+		log.Printf("ERROR: %v", err)
+	}
 
 	// Resolve the volume mount path for the host
 	var hostConfigDir string
@@ -141,9 +155,9 @@ func (b *TelemtBackend) BuildRunArgs(containerName string, port int, clients []C
 
 func (b *TelemtBackend) PullImage() error {
 	log.Printf("Building telemt image (this may take several minutes)...")
-	out, err := exec.Command("docker", "build", "-t", telemtImage, "https://github.com/telemt/telemt.git").CombinedOutput()
+	out, err := dockerCmd(20*time.Minute, "build", "-t", telemtImage, "https://github.com/telemt/telemt.git")
 	if err != nil {
-		return fmt.Errorf("docker build failed: %v\n%s", err, string(out))
+		return fmt.Errorf("docker build failed: %v\n%s", err, strings.TrimSpace(string(out)))
 	}
 	log.Printf("telemt image built successfully")
 	return nil
@@ -175,17 +189,34 @@ func (b *TelemtBackend) GetSummary(proxyPort int) (*ProxySummary, error) {
 // This ensures container restarts pick up the current user list.
 func UpdateTelemtConfig(proxyID uint, port int, clients []ClientEntry, domain string, adTag string) {
 	containerName := ContainerName(proxyID)
-	configDir := filepath.Join("data", "telemt", containerName)
-	os.MkdirAll(configDir, 0777)
-	configPath := filepath.Join(configDir, "telemt.toml")
-	configContent := generateConfigTOML(port, clients, domain, adTag)
-	os.WriteFile(configPath, []byte(configContent), 0666)
+	if _, err := writeTelemtConfig(containerName, port, clients, domain, adTag); err != nil {
+		log.Printf("Warning: %v", err)
+	}
+}
+
+// RemoveTelemtConfig deletes the on-disk telemt config directory for a proxy.
+func RemoveTelemtConfig(proxyID uint) {
+	configDir := telemtConfigDir(ContainerName(proxyID))
+	if err := os.RemoveAll(configDir); err != nil {
+		log.Printf("Warning: failed to remove telemt config dir %s: %v", configDir, err)
+	}
 }
 
 // syncTelemtUsersAfterStart waits for the telemt API to become available,
 // then re-applies quotas and expiry for users that have them.
 // Config-loaded users have no limits; this removes+adds them with full settings.
 func syncTelemtUsersAfterStart(proxyPort int, clients []ClientEntry) {
+	hasLimits := false
+	for _, cl := range clients {
+		if cl.TrafficLimit > 0 || cl.ExpiryTime > 0 {
+			hasLimits = true
+			break
+		}
+	}
+	if !hasLimits {
+		return
+	}
+
 	apiPort := TelemtAPIPort(proxyPort)
 
 	// Wait for API with increasing backoff, retry up to 2 minutes
@@ -223,8 +254,13 @@ func applyUserSync(apiPort, proxyPort int, clients []ClientEntry) {
 	for _, cl := range clients {
 		if cl.TrafficLimit > 0 || cl.ExpiryTime > 0 {
 			username := fmt.Sprintf("user_%d", cl.ID)
-			telemtRemoveUser(apiPort, username)
-			telemtAddUser(apiPort, username, cl.Secret, 0, cl.TrafficLimit, cl.ExpiryTime)
+			if err := telemtRemoveUser(apiPort, username); err != nil {
+				log.Printf("Warning: telemt remove %s failed during sync: %v", username, err)
+			}
+			if err := telemtAddUser(apiPort, username, cl.Secret, 0, cl.TrafficLimit, cl.ExpiryTime); err != nil {
+				log.Printf("Warning: telemt add %s failed during sync: %v", username, err)
+				continue
+			}
 			synced++
 		}
 	}

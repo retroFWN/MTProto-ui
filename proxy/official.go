@@ -2,7 +2,8 @@ package proxy
 
 import (
 	"fmt"
-	"os/exec"
+	"strings"
+	"time"
 )
 
 // OfficialBackend wraps the official telegrammessenger/proxy (C).
@@ -10,10 +11,10 @@ type OfficialBackend struct{}
 
 func (b *OfficialBackend) Info() BackendInfo {
 	return BackendInfo{
-		ID:    "official",
-		Name:  "Official MTProto Proxy",
-		Lang:  "C",
-		Image: "telegrammessenger/proxy",
+		ID:          "official",
+		Name:        "Official MTProto Proxy",
+		Lang:        "C",
+		Image:       "telegrammessenger/proxy",
 		Description: "be_official_desc",
 		Features: []Feature{
 			{"be_feat_basic_proxy", true},
@@ -31,23 +32,31 @@ func (b *OfficialBackend) Info() BackendInfo {
 }
 
 func (b *OfficialBackend) BuildRunArgs(containerName string, port int, clients []ClientEntry, domain string, adTag string) []string {
+	if len(clients) == 0 {
+		return nil
+	}
+
 	args := []string{
 		"run", "-d",
 		"--name", containerName,
 		"--restart", "unless-stopped",
 		"-p", fmt.Sprintf("%d:443", port),
-		"-e", fmt.Sprintf("SECRET=%s", clients[0].Secret),
+		"-e", fmt.Sprintf("SECRET=%s", ExtractKey(clients[0].Secret)),
 	}
 	if adTag != "" {
 		args = append(args, "-e", fmt.Sprintf("TAG=%s", adTag))
 	}
 	args = append(args, "telegrammessenger/proxy")
 	for _, cl := range clients[1:] {
-		args = append(args, "-S", cl.Secret)
+		args = append(args, "-S", ExtractKey(cl.Secret))
 	}
 	return args
 }
 
 func (b *OfficialBackend) PullImage() error {
-	return exec.Command("docker", "pull", "telegrammessenger/proxy").Run()
+	out, err := dockerCmd(10*time.Minute, "pull", "telegrammessenger/proxy")
+	if err != nil {
+		return fmt.Errorf("docker pull failed: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }

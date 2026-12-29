@@ -2,6 +2,7 @@ package web
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"net/http"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"mtproxy-panel/auth"
+	"mtproxy-panel/config"
 	"mtproxy-panel/database"
 
 	"github.com/gin-gonic/gin"
@@ -16,120 +18,174 @@ import (
 
 const userKey = "currentUser"
 
+// ── Security headers ────────────────────────────────────────────────────
+
+func SecurityHeaders() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("X-Frame-Options", "DENY")
+		c.Header("Referrer-Policy", "strict-origin-when-cross-origin")
+		c.Next()
+	}
+}
+
+func isSecureRequest(c *gin.Context, cfg *config.Config) bool {
+	if c.Request.TLS != nil {
+		return true
+	}
+	if cfg != nil && cfg.Domain != "" {
+		return true
+	}
+	return strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+}
+
+func ensureCSRFCookie(c *gin.Context, secure bool) string {
+	if existing, err := c.Cookie("csrf_token"); err == nil && len(existing) >= 16 {
+		return existing
+	}
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	token := hex.EncodeToString(b)
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie("csrf_token", token, 3600*24, "/", "", secure, false)
+	return token
+}
+
 // ── Rate limiter for login ──────────────────────────────────────────────
 
 type loginAttempt struct {
-	count    int
+	count        int
+	lastAttempt  time.Time
 	blockedUntil time.Time
 }
 
-var (
-	loginAttempts = map[string]*loginAttempt{}
-	loginMu       sync.Mutex
+const (
+	maxLoginAttempts   = 5
+	loginBlockDuration = 5 * time.Minute
+	loginAttemptWindow = 15 * time.Minute
+	loginCleanupEvery  = 5 * time.Minute
 )
 
-const (
-	maxLoginAttempts = 5
-	loginBlockDuration = 5 * time.Minute
-)
+type loginRateLimiter struct {
+	mu          sync.Mutex
+	attempts    map[string]*loginAttempt
+	lastCleanup time.Time
+}
+
+func newLoginRateLimiter() *loginRateLimiter {
+	return &loginRateLimiter{
+		attempts:    make(map[string]*loginAttempt),
+		lastCleanup: time.Now(),
+	}
+}
+
+func (l *loginRateLimiter) cleanupLocked(now time.Time) {
+	if now.Sub(l.lastCleanup) < loginCleanupEvery {
+		return
+	}
+	l.lastCleanup = now
+	for ip, a := range l.attempts {
+		if now.After(a.blockedUntil) && now.Sub(a.lastAttempt) > loginAttemptWindow {
+			delete(l.attempts, ip)
+		}
+	}
+}
 
 // LoginRateLimit blocks IPs after too many failed login attempts.
 func LoginRateLimit() gin.HandlerFunc {
-	// Cleanup old entries every 10 minutes
-	go func() {
-		for {
-			time.Sleep(10 * time.Minute)
-			loginMu.Lock()
-			now := time.Now()
-			for ip, a := range loginAttempts {
-				if now.After(a.blockedUntil) && a.count == 0 {
-					delete(loginAttempts, ip)
-				}
-			}
-			loginMu.Unlock()
-		}
-	}()
+	limiter := newLoginRateLimiter()
 
 	return func(c *gin.Context) {
 		ip := c.ClientIP()
+		now := time.Now()
 
-		loginMu.Lock()
-		a, exists := loginAttempts[ip]
-		if exists && time.Now().Before(a.blockedUntil) {
+		limiter.mu.Lock()
+		limiter.cleanupLocked(now)
+		if a, exists := limiter.attempts[ip]; exists && now.Before(a.blockedUntil) {
 			remaining := int(time.Until(a.blockedUntil).Seconds())
-			loginMu.Unlock()
+			if remaining < 1 {
+				remaining = 1
+			}
+			limiter.mu.Unlock()
 			c.JSON(http.StatusTooManyRequests, gin.H{
-				"detail": "Too many login attempts. Try again later.",
+				"detail":      "Too many login attempts. Try again later.",
 				"retry_after": remaining,
 			})
 			c.Abort()
 			return
 		}
-		loginMu.Unlock()
+		limiter.mu.Unlock()
 
 		c.Next()
 
-		// After handler: track failed attempts
-		if c.Writer.Status() == http.StatusUnauthorized {
-			loginMu.Lock()
+		// Track outcome under fresh map lookup to avoid stale pointer races.
+		status := c.Writer.Status()
+		if status == http.StatusUnauthorized {
+			now = time.Now()
+			limiter.mu.Lock()
+			a, exists := limiter.attempts[ip]
 			if !exists {
 				a = &loginAttempt{}
-				loginAttempts[ip] = a
+				limiter.attempts[ip] = a
 			}
-			a.count++
-			if a.count >= maxLoginAttempts {
-				a.blockedUntil = time.Now().Add(loginBlockDuration)
+			if !a.lastAttempt.IsZero() && now.Sub(a.lastAttempt) > loginAttemptWindow {
 				a.count = 0
 			}
-			loginMu.Unlock()
-		} else if c.Writer.Status() == http.StatusOK {
-			// Successful login — reset counter
-			loginMu.Lock()
-			delete(loginAttempts, ip)
-			loginMu.Unlock()
+			a.lastAttempt = now
+			a.count++
+			if a.count >= maxLoginAttempts {
+				a.blockedUntil = now.Add(loginBlockDuration)
+				a.count = 0
+			}
+			limiter.mu.Unlock()
+		} else if status == http.StatusOK {
+			limiter.mu.Lock()
+			delete(limiter.attempts, ip)
+			limiter.mu.Unlock()
 		}
 	}
 }
 
-func extractToken(c *gin.Context) string {
+func extractToken(c *gin.Context) (token string, fromBearer bool) {
 	// 1. Cookie
-	if token, err := c.Cookie("access_token"); err == nil && token != "" {
-		return token
+	if t, err := c.Cookie("access_token"); err == nil && t != "" {
+		return t, false
 	}
 	// 2. Authorization header
 	if h := c.GetHeader("Authorization"); strings.HasPrefix(h, "Bearer ") {
-		return h[7:]
+		return strings.TrimSpace(h[7:]), true
 	}
-	return ""
+	return "", false
 }
 
-func authenticate(c *gin.Context) *database.User {
-	token := extractToken(c)
+func authenticate(c *gin.Context) (*database.User, bool) {
+	token, fromBearer := extractToken(c)
 	if token == "" {
-		return nil
+		return nil, false
 	}
 
 	username, err := auth.ValidateToken(token)
 	if err != nil || username == "" {
-		return nil
+		return nil, false
 	}
 
 	var user database.User
 	if database.DB.Where("username = ?", username).First(&user).Error != nil {
-		return nil
+		return nil, false
 	}
-	return &user
+	return &user, fromBearer
 }
 
 // PageAuth redirects to login page if not authenticated.
-func PageAuth() gin.HandlerFunc {
+func PageAuth(cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		user := authenticate(c)
+		user, _ := authenticate(c)
 		if user == nil {
 			c.Redirect(http.StatusFound, "/")
 			c.Abort()
 			return
 		}
+		ensureCSRFCookie(c, isSecureRequest(c, cfg))
 		c.Set(userKey, user)
 		c.Next()
 	}
@@ -138,22 +194,24 @@ func PageAuth() gin.HandlerFunc {
 // APIAuth returns 401 JSON if not authenticated.
 func APIAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		user := authenticate(c)
+		user, fromBearer := authenticate(c)
 		if user == nil {
 			c.JSON(http.StatusUnauthorized, gin.H{"detail": "Not authenticated"})
 			c.Abort()
 			return
 		}
 		c.Set(userKey, user)
+		c.Set("authBearer", fromBearer)
 		c.Next()
 	}
 }
 
 // BotAuth validates X-Bot-Token header against the panel's secret key.
 func BotAuth(secretKey string) gin.HandlerFunc {
+	expected := []byte(secretKey)
 	return func(c *gin.Context) {
 		token := c.GetHeader("X-Bot-Token")
-		if token == "" || token != secretKey {
+		if len(expected) == 0 || subtle.ConstantTimeCompare([]byte(token), expected) != 1 {
 			c.JSON(http.StatusUnauthorized, gin.H{"detail": "Invalid bot token"})
 			c.Abort()
 			return
@@ -164,22 +222,22 @@ func BotAuth(secretKey string) gin.HandlerFunc {
 
 // ── CSRF protection (double-submit cookie) ──────────────────────────────
 
-func CSRFProtection() gin.HandlerFunc {
+func CSRFProtection(cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// Skip safe methods
-		if c.Request.Method == "GET" || c.Request.Method == "HEAD" || c.Request.Method == "OPTIONS" {
-			// Set CSRF cookie if not present (readable by JS — not httpOnly)
-			if _, err := c.Cookie("csrf_token"); err != nil {
-				b := make([]byte, 16)
-				rand.Read(b)
-				token := hex.EncodeToString(b)
-				c.SetCookie("csrf_token", token, 3600*24, "/", "", false, false)
-			}
+		// Bearer-token API clients are not vulnerable to cookie-based CSRF.
+		if isBearer, _ := c.Get("authBearer"); isBearer == true {
 			c.Next()
 			return
 		}
 
-		// For state-changing methods: verify X-CSRF-Token header matches cookie
+		// Skip safe methods and ensure CSRF cookie is set.
+		if c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead || c.Request.Method == http.MethodOptions {
+			ensureCSRFCookie(c, isSecureRequest(c, cfg))
+			c.Next()
+			return
+		}
+
+		// For state-changing methods: verify X-CSRF-Token header matches cookie.
 		cookie, err := c.Cookie("csrf_token")
 		if err != nil || cookie == "" {
 			c.JSON(http.StatusForbidden, gin.H{"detail": "CSRF token missing"})
@@ -188,7 +246,7 @@ func CSRFProtection() gin.HandlerFunc {
 		}
 
 		header := c.GetHeader("X-CSRF-Token")
-		if header == "" || header != cookie {
+		if header == "" || subtle.ConstantTimeCompare([]byte(header), []byte(cookie)) != 1 {
 			c.JSON(http.StatusForbidden, gin.H{"detail": "CSRF token invalid"})
 			c.Abort()
 			return

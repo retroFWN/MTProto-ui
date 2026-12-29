@@ -1,4 +1,4 @@
-FROM golang:1.23-alpine AS builder
+FROM golang:1.27-alpine AS builder
 
 WORKDIR /build
 
@@ -9,7 +9,7 @@ COPY . .
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o mtproxy-panel .
 
 # ── Runtime ──
-FROM alpine:3.20
+FROM alpine:3.25
 
 RUN apk add --no-cache docker-cli docker-cli-buildx ca-certificates git python3 py3-pip
 

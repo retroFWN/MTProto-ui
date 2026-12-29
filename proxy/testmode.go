@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -35,24 +34,21 @@ func RunTestMode(tc TestConfig) {
 		tc.ServerIP = "YOUR_SERVER_IP"
 	}
 
-	secret := GenerateSecret(tc.Domain)
-
 	type testProxy struct {
 		label   string
 		backend string
 		port    int
 		name    string
+		secret  string
 	}
 
 	proxies := []testProxy{
-		{"C (official)", "official", tc.PortOfficial, "mtproxy-test-official"},
-		{"Rust (telemt)", "telemt", tc.PortTelemt, "mtproxy-test-telemt"},
+		{"C (official)", "official", tc.PortOfficial, "mtproxy-test-official", GenerateSecretForBackend("official", tc.Domain)},
+		{"Rust (telemt)", "telemt", tc.PortTelemt, "mtproxy-test-telemt", GenerateSecretForBackend("telemt", tc.Domain)},
 	}
 
 	fmt.Println("=== MTProxy Test Mode ===")
-	fmt.Printf("Secret : %s\n", secret)
 	fmt.Printf("Domain : %s\n", tc.Domain)
-	fmt.Printf("Key    : %s\n", ExtractKey(secret))
 	fmt.Println()
 
 	var started []testProxy
@@ -62,7 +58,7 @@ func RunTestMode(tc TestConfig) {
 	for _, p := range proxies {
 		backend := GetBackend(p.backend)
 		img := backend.Info().Image
-		if out, _ := exec.Command("docker", "images", "-q", img).Output(); len(strings.TrimSpace(string(out))) == 0 {
+		if out, _ := dockerOutput(10*time.Second, "images", "-q", img); len(strings.TrimSpace(string(out))) == 0 {
 			log.Printf("Image %s not found, building/pulling...", img)
 			if err := backend.PullImage(); err != nil {
 				log.Printf("Failed to get image %s: %v", img, err)
@@ -84,13 +80,13 @@ func RunTestMode(tc TestConfig) {
 		}
 
 		// Stop leftover container from previous test run
-		exec.Command("docker", "stop", p.name).Run()
-		exec.Command("docker", "rm", p.name).Run()
+		_, _ = dockerCmd(10*time.Second, "stop", "-t", "2", p.name)
+		_, _ = dockerCmd(10*time.Second, "rm", "-f", p.name)
 
-		args := backend.BuildRunArgs(p.name, p.port, []ClientEntry{{ID: 0, Secret: secret}}, tc.Domain, "")
-		log.Printf("[%s] docker %s", p.label, strings.Join(args, " "))
+		args := backend.BuildRunArgs(p.name, p.port, []ClientEntry{{ID: 0, Secret: p.secret}}, tc.Domain, "")
+		log.Printf("[%s] docker %s", p.label, maskSecretArgs(args))
 
-		out, err := exec.Command("docker", args...).CombinedOutput()
+		out, err := dockerCmd(30*time.Second, args...)
 		if err != nil {
 			log.Printf("[%s] FAILED: %v\n%s", p.label, err, string(out))
 			continue
@@ -104,18 +100,18 @@ func RunTestMode(tc TestConfig) {
 
 		// Health check — wait and verify container is still alive
 		time.Sleep(3 * time.Second)
-		inspect, _ := exec.Command("docker", "inspect", "--format", "{{.State.Running}}", p.name).Output()
+		inspect, _ := dockerOutput(5*time.Second, "inspect", "--format", "{{.State.Running}}", p.name)
 		if strings.TrimSpace(string(inspect)) != "true" {
 			log.Printf("[%s] CRASHED — container logs:", p.label)
-			logs, _ := exec.Command("docker", "logs", p.name).CombinedOutput()
+			logs, _ := dockerCmd(10*time.Second, "logs", p.name)
 			fmt.Println(string(logs))
-			exec.Command("docker", "rm", p.name).Run()
+			_, _ = dockerCmd(10*time.Second, "rm", "-f", p.name)
 			continue
 		}
 
 		started = append(started, p)
-		link := BuildTgLink(tc.ServerIP, p.port, secret, p.backend, tc.Domain)
-		fmt.Printf("\n  %s  port %d\n  %s\n", p.label, p.port, link)
+		link := BuildTgLink(tc.ServerIP, p.port, p.secret, p.backend, tc.Domain)
+		fmt.Printf("\n  %s  port %d\n  Secret: %s\n  %s\n", p.label, p.port, p.secret, link)
 	}
 
 	if len(started) == 0 {
@@ -132,14 +128,17 @@ func RunTestMode(tc TestConfig) {
 	fmt.Println("\n=== Container logs ===")
 	for _, p := range started {
 		fmt.Printf("\n--- %s (%s) ---\n", p.label, p.name)
-		logs, _ := exec.Command("docker", "logs", "--tail", "30", p.name).CombinedOutput()
+		logs, _ := dockerCmd(10*time.Second, "logs", "--tail", "30", p.name)
 		fmt.Println(string(logs))
 	}
 
 	fmt.Println("Stopping test containers...")
 	for _, p := range started {
-		exec.Command("docker", "stop", p.name).Run()
-		exec.Command("docker", "rm", p.name).Run()
+		_, _ = dockerCmd(10*time.Second, "stop", "-t", "2", p.name)
+		_, _ = dockerCmd(10*time.Second, "rm", "-f", p.name)
+		if p.backend == "telemt" {
+			_ = os.RemoveAll(telemtConfigDir(p.name))
+		}
 		log.Printf("[%s] stopped", p.label)
 	}
 	fmt.Println("Done.")

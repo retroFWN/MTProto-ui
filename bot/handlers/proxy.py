@@ -1,42 +1,31 @@
 """Proxy list, detail and control via inline keyboards."""
 
 from aiogram import Router, types, F
+from aiogram.fsm.context import FSMContext
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from api import panel
-from config import cfg
+from utils import esc, format_bytes, is_admin, parse_callback_ints, safe_edit_text
 
 router = Router()
-
-
-def is_admin(user_id: int) -> bool:
-    return user_id in cfg.admin_ids
-
-
-def format_bytes(b: int) -> str:
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if abs(b) < 1024:
-            return f"{b:.1f} {unit}" if b != int(b) else f"{int(b)} {unit}"
-        b /= 1024
-    return f"{b:.1f} PB"
 
 
 # ── Helpers (reusable render functions) ───────────────────────────────────
 
 
-async def show_proxy_list(message: types.Message) -> None:
+async def show_proxy_list(message: types.Message | types.InaccessibleMessage | None) -> None:
     """Render proxy list into the given message."""
     try:
         proxies = await panel.list_proxies()
     except Exception as e:
-        await message.edit_text(f"❌ Ошибка: {e}")
+        await safe_edit_text(message, f"❌ Ошибка: {esc(e)}")
         return
 
     if not proxies:
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🔙 Меню", callback_data="menu")],
         ])
-        await message.edit_text("📡 Нет прокси-серверов.", reply_markup=kb)
+        await safe_edit_text(message, "📡 Нет прокси-серверов.", reply_markup=kb)
         return
 
     text = "📡 <b>Прокси-серверы</b>\n"
@@ -44,14 +33,14 @@ async def show_proxy_list(message: types.Message) -> None:
     for p in proxies:
         running = p.get("status", {}).get("running", False)
         icon = "🟢" if running else "🔴"
-        name = p.get("name", "—")
+        name = str(p.get("name", "—"))
         port = p.get("port", "?")
         pid = p.get("id")
         clients = p.get("client_count", 0)
         backend = "Rust" if p.get("backend") == "telemt" else "C"
         total = format_bytes(p.get("traffic_up", 0) + p.get("traffic_down", 0))
 
-        text += f"\n{icon} <b>{name}</b> — :{port} ({backend})\n"
+        text += f"\n{icon} <b>{esc(name)}</b> — :{esc(port)} ({backend})\n"
         text += f"    {total} | {clients} кл.\n"
 
         buttons.append([InlineKeyboardButton(
@@ -60,20 +49,25 @@ async def show_proxy_list(message: types.Message) -> None:
         )])
 
     buttons.append([InlineKeyboardButton(text="🔙 Меню", callback_data="menu")])
-    await message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    await safe_edit_text(message, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
 
 
-async def show_proxy_detail(message: types.Message, proxy_id: int) -> None:
+async def show_proxy_detail(
+    message: types.Message | types.InaccessibleMessage | None, proxy_id: int
+) -> None:
     """Render proxy detail into the given message."""
     try:
         proxies = await panel.list_proxies()
     except Exception as e:
-        await message.edit_text(f"❌ Ошибка: {e}")
+        await safe_edit_text(message, f"❌ Ошибка: {esc(e)}")
         return
 
     p = next((x for x in proxies if x.get("id") == proxy_id), None)
     if not p:
-        await message.edit_text("Прокси не найден.")
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔙 К списку", callback_data="proxies")],
+        ])
+        await safe_edit_text(message, "Прокси не найден.", reply_markup=kb)
         return
 
     running = p.get("status", {}).get("running", False)
@@ -87,8 +81,8 @@ async def show_proxy_detail(message: types.Message, proxy_id: int) -> None:
     clients = p.get("client_count", 0)
 
     text = (
-        f"📡 <b>{p.get('name', '—')}</b>\n"
-        f"Port: {p.get('port')} | {p.get('fake_tls_domain', '')} | {backend}\n"
+        f"📡 <b>{esc(p.get('name', '—'))}</b>\n"
+        f"Port: {esc(p.get('port'))} | {esc(p.get('fake_tls_domain', ''))} | {backend}\n"
         f"{status}\n\n"
         f"↑ {up}  ↓ {down}  Σ {total}\n"
         f"Лимит: {limit_str}\n"
@@ -113,40 +107,49 @@ async def show_proxy_detail(message: types.Message, proxy_id: int) -> None:
     row3 = [InlineKeyboardButton(text="🔙 К списку", callback_data="proxies")]
 
     kb = InlineKeyboardMarkup(inline_keyboard=[row1, row2, row3])
-    await message.edit_text(text, reply_markup=kb)
+    await safe_edit_text(message, text, reply_markup=kb)
 
 
 # ── Callback Handlers ─────────────────────────────────────────────────────
 
 
 @router.callback_query(F.data == "proxies")
-async def cb_proxy_list(cq: types.CallbackQuery) -> None:
-    if not is_admin(cq.from_user.id):
+async def cb_proxy_list(cq: types.CallbackQuery, state: FSMContext) -> None:
+    if not is_admin(cq.from_user.id if cq.from_user else None):
         await cq.answer("⛔ Нет доступа", show_alert=True)
         return
+    await state.clear()
     await cq.answer()
     await show_proxy_list(cq.message)
 
 
 @router.callback_query(F.data.startswith("px:"))
-async def cb_proxy_detail(cq: types.CallbackQuery) -> None:
-    if not is_admin(cq.from_user.id):
+async def cb_proxy_detail(cq: types.CallbackQuery, state: FSMContext) -> None:
+    if not is_admin(cq.from_user.id if cq.from_user else None):
         await cq.answer("⛔ Нет доступа", show_alert=True)
         return
+    ids = parse_callback_ints(cq.data, 2)
+    if not ids:
+        await cq.answer("Некорректный запрос", show_alert=True)
+        return
+    await state.clear()
     await cq.answer()
-    proxy_id = int(cq.data.split(":")[1])
-    await show_proxy_detail(cq.message, proxy_id)
+    await show_proxy_detail(cq.message, ids[0])
 
 
 @router.callback_query(F.data.startswith("px_start:"))
 async def cb_proxy_start(cq: types.CallbackQuery) -> None:
-    if not is_admin(cq.from_user.id):
+    if not is_admin(cq.from_user.id if cq.from_user else None):
         await cq.answer("⛔", show_alert=True)
         return
-    proxy_id = int(cq.data.split(":")[1])
+    ids = parse_callback_ints(cq.data, 2)
+    if not ids:
+        await cq.answer("Некорректный запрос", show_alert=True)
+        return
+    proxy_id = ids[0]
     try:
         await panel.start_proxy(proxy_id)
-        await cq.answer("✅ Запущен")
+        await cq.answer("✅ Запуск инициирован")
     except Exception as e:
         await cq.answer(f"❌ {e}", show_alert=True)
         return
@@ -155,10 +158,14 @@ async def cb_proxy_start(cq: types.CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("px_stop:"))
 async def cb_proxy_stop(cq: types.CallbackQuery) -> None:
-    if not is_admin(cq.from_user.id):
+    if not is_admin(cq.from_user.id if cq.from_user else None):
         await cq.answer("⛔", show_alert=True)
         return
-    proxy_id = int(cq.data.split(":")[1])
+    ids = parse_callback_ints(cq.data, 2)
+    if not ids:
+        await cq.answer("Некорректный запрос", show_alert=True)
+        return
+    proxy_id = ids[0]
     try:
         await panel.stop_proxy(proxy_id)
         await cq.answer("✅ Остановлен")
@@ -170,13 +177,17 @@ async def cb_proxy_stop(cq: types.CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("px_restart:"))
 async def cb_proxy_restart(cq: types.CallbackQuery) -> None:
-    if not is_admin(cq.from_user.id):
+    if not is_admin(cq.from_user.id if cq.from_user else None):
         await cq.answer("⛔", show_alert=True)
         return
-    proxy_id = int(cq.data.split(":")[1])
+    ids = parse_callback_ints(cq.data, 2)
+    if not ids:
+        await cq.answer("Некорректный запрос", show_alert=True)
+        return
+    proxy_id = ids[0]
     try:
         await panel.restart_proxy(proxy_id)
-        await cq.answer("✅ Перезапущен")
+        await cq.answer("✅ Перезапуск инициирован")
     except Exception as e:
         await cq.answer(f"❌ {e}", show_alert=True)
         return

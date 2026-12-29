@@ -3,6 +3,7 @@ package config
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -21,33 +22,62 @@ type Config struct {
 	TokenExpiry    int // minutes
 	DefaultBackend string
 	ContainerPfx   string
-	StatsInterval  int // seconds
-	Domain         string // if set, enables auto-SSL via Let's Encrypt
-	DockerHostIP   string // IP to reach Docker host from inside container
-	DataHostPath   string // Host path to data dir (for volume mounts from DinD)
+	StatsInterval  int      // seconds
+	Domain         string   // if set, enables auto-SSL via Let's Encrypt
+	DockerHostIP   string   // IP to reach Docker host from inside container
+	DataHostPath   string   // Host path to data dir (for volume mounts from DinD)
+	TrustedProxies []string // nil = do not trust proxy forwarding headers
 }
 
 func Load() *Config {
 	base := baseDir()
-	dataDir := filepath.Join(base, "data")
-	os.MkdirAll(dataDir, 0755)
+	dataDir := envOr("DATA_DIR", filepath.Join(base, "data"))
+	if err := os.MkdirAll(dataDir, 0755); err != nil {
+		log.Printf("Warning: failed to create data directory %s: %v", dataDir, err)
+	}
+
+	port := envInt("PANEL_PORT", 8080)
+	if port < 1 || port > 65535 {
+		log.Printf("Warning: invalid PANEL_PORT %d, falling back to 8080", port)
+		port = 8080
+	}
+
+	statsInterval := envInt("STATS_INTERVAL", 10)
+	if statsInterval < 1 {
+		statsInterval = 10
+	}
+
+	tokenExpiry := envInt("TOKEN_EXPIRY_MINUTES", 360)
+	if tokenExpiry < 1 {
+		tokenExpiry = 360
+	}
+
+	var trustedProxies []string
+	if raw := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES")); raw != "" {
+		for _, p := range strings.Split(raw, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				trustedProxies = append(trustedProxies, p)
+			}
+		}
+	}
 
 	return &Config{
 		Host:           envOr("PANEL_HOST", "0.0.0.0"),
-		Port:           envInt("PANEL_PORT", 8080),
+		Port:           port,
 		BaseDir:        base,
-		DBPath:         filepath.Join(dataDir, "mtproxy.db"),
+		DBPath:         envOr("DB_PATH", filepath.Join(dataDir, "mtproxy.db")),
 		DataDir:        dataDir,
 		SecretKey:      loadOrCreateSecret(filepath.Join(dataDir, ".secret_key")),
-		DefaultUser:    "admin",
-		DefaultPass:    "admin",
-		TokenExpiry:    360,
+		DefaultUser:    envOr("PANEL_DEFAULT_USER", "admin"),
+		DefaultPass:    envOr("PANEL_DEFAULT_PASS", "admin"),
+		TokenExpiry:    tokenExpiry,
 		DefaultBackend: envOr("PROXY_BACKEND", "official"),
 		ContainerPfx:   "mtproxy-",
-		StatsInterval:  10,
-		Domain:         os.Getenv("PANEL_DOMAIN"),
+		StatsInterval:  statsInterval,
+		Domain:         strings.TrimSpace(os.Getenv("PANEL_DOMAIN")),
 		DockerHostIP:   envOr("DOCKER_HOST_IP", "127.0.0.1"),
 		DataHostPath:   os.Getenv("DATA_HOST_PATH"),
+		TrustedProxies: trustedProxies,
 	}
 }
 
@@ -60,7 +90,7 @@ func baseDir() string {
 }
 
 func loadOrCreateSecret(path string) string {
-	if key := os.Getenv("SECRET_KEY"); key != "" {
+	if key := strings.TrimSpace(os.Getenv("SECRET_KEY")); key != "" {
 		return key
 	}
 	data, err := os.ReadFile(path)
@@ -71,9 +101,13 @@ func loadOrCreateSecret(path string) string {
 		}
 	}
 	b := make([]byte, 32)
-	rand.Read(b)
+	if _, err := rand.Read(b); err != nil {
+		log.Fatalf("Failed to generate secret key: %v", err)
+	}
 	key := hex.EncodeToString(b)
-	os.WriteFile(path, []byte(key), 0600)
+	if err := os.WriteFile(path, []byte(key), 0600); err != nil {
+		log.Printf("Warning: failed to persist secret key to %s: %v", path, err)
+	}
 	return key
 }
 
@@ -86,7 +120,7 @@ func envOr(key, fallback string) string {
 
 func envInt(key string, fallback int) int {
 	if v := os.Getenv(key); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
 			return n
 		}
 	}

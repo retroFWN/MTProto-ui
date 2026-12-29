@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -14,8 +16,13 @@ var httpClient = &http.Client{Timeout: 5 * time.Second}
 
 var DockerHostIP = "127.0.0.1"
 
-func telemtBaseURL(apiPort int) string {
+// telemtBaseURLFunc can be overridden in tests.
+var telemtBaseURLFunc = func(apiPort int) string {
 	return fmt.Sprintf("http://%s:%d", DockerHostIP, apiPort)
+}
+
+func telemtBaseURL(apiPort int) string {
+	return telemtBaseURLFunc(apiPort)
 }
 
 // ── List users ──────────────────────────────────────────────────────────
@@ -51,13 +58,20 @@ func telemtListUsers(apiPort int) ([]UserStats, error) {
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("telemt API read error: %w", err)
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("telemt API error (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
 	var result telemtUsersResponse
 	if err := json.Unmarshal(body, &result); err != nil {
 		return nil, fmt.Errorf("telemt API parse error: %w", err)
 	}
 	if !result.OK {
-		return nil, fmt.Errorf("telemt API error")
+		return nil, fmt.Errorf("telemt API returned ok=false")
 	}
 
 	users := make([]UserStats, 0, len(result.Data))
@@ -92,10 +106,8 @@ type telemtCreateUserRequest struct {
 func telemtAddUser(apiPort int, username, secret string, maxConns int, quotaBytes int64, expiryUnix int64) error {
 	req := telemtCreateUserRequest{
 		Username: username,
+		Secret:   ExtractKey(secret),
 	}
-
-	// Extract the 32-hex key (for 32-char secrets: use as-is; for longer: strip prefix+domain)
-	req.Secret = ExtractKey(secret)
 
 	if maxConns > 0 {
 		req.MaxTCPConns = maxConns
@@ -107,7 +119,10 @@ func telemtAddUser(apiPort int, username, secret string, maxConns int, quotaByte
 		req.ExpirationRFC = time.Unix(expiryUnix, 0).UTC().Format(time.RFC3339)
 	}
 
-	body, _ := json.Marshal(req)
+	body, err := json.Marshal(req)
+	if err != nil {
+		return fmt.Errorf("telemt marshal request failed: %w", err)
+	}
 	resp, err := httpClient.Post(
 		telemtBaseURL(apiPort)+"/v1/users",
 		"application/json",
@@ -119,12 +134,12 @@ func telemtAddUser(apiPort int, username, secret string, maxConns int, quotaByte
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusConflict {
-		// User already exists — not an error
+		log.Printf("telemt add user %s: already exists (409)", username)
 		return nil
 	}
 	if resp.StatusCode >= 400 {
-		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("telemt add user failed (%d): %s", resp.StatusCode, string(respBody))
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("telemt add user failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 	return nil
 }
@@ -132,7 +147,14 @@ func telemtAddUser(apiPort int, username, secret string, maxConns int, quotaByte
 // ── Remove user ─────────────────────────────────────────────────────────
 
 func telemtRemoveUser(apiPort int, username string) error {
-	req, _ := http.NewRequest(http.MethodDelete, telemtBaseURL(apiPort)+"/v1/users/"+username, nil)
+	req, err := http.NewRequest(
+		http.MethodDelete,
+		telemtBaseURL(apiPort)+"/v1/users/"+url.PathEscape(username),
+		nil,
+	)
+	if err != nil {
+		return fmt.Errorf("telemt build request failed: %w", err)
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("telemt API unreachable: %w", err)
@@ -143,8 +165,8 @@ func telemtRemoveUser(apiPort int, username string) error {
 		return nil // already gone
 	}
 	if resp.StatusCode >= 400 {
-		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("telemt remove user failed (%d): %s", resp.StatusCode, string(respBody))
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("telemt remove user failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 	return nil
 }
@@ -178,10 +200,20 @@ func telemtGetSummary(apiPort int) (*ProxySummary, error) {
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("telemt summary read error: %w", err)
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("telemt summary error (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
 	var summary telemtSummaryResponse
 	if err := json.Unmarshal(body, &summary); err != nil {
 		return nil, err
+	}
+	if !summary.OK {
+		return nil, fmt.Errorf("telemt summary returned ok=false")
 	}
 
 	result := &ProxySummary{
@@ -190,14 +222,18 @@ func telemtGetSummary(apiPort int) (*ProxySummary, error) {
 		ConfiguredUsers:  summary.Data.ConfiguredUsers,
 	}
 
-	// Get live connections
+	// Get live connections (best-effort)
 	resp2, err := httpClient.Get(telemtBaseURL(apiPort) + "/v1/runtime/connections/summary")
 	if err == nil {
 		defer resp2.Body.Close()
-		body2, _ := io.ReadAll(resp2.Body)
-		var conns telemtConnectionsResponse
-		if json.Unmarshal(body2, &conns) == nil {
-			result.CurrentConnections = conns.Data.Totals.CurrentConnections
+		if resp2.StatusCode < 400 {
+			body2, readErr := io.ReadAll(io.LimitReader(resp2.Body, 1<<20))
+			if readErr == nil {
+				var conns telemtConnectionsResponse
+				if json.Unmarshal(body2, &conns) == nil && conns.OK {
+					result.CurrentConnections = conns.Data.Totals.CurrentConnections
+				}
+			}
 		}
 	}
 

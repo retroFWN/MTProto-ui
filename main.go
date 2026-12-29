@@ -1,21 +1,74 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
 
 	"golang.org/x/crypto/acme/autocert"
 
+	"mtproxy-panel/botmanager"
 	"mtproxy-panel/config"
 	"mtproxy-panel/database"
 	"mtproxy-panel/proxy"
 	"mtproxy-panel/web"
 )
+
+func newHTTPServer(addr string, handler http.Handler, tlsCfg *tls.Config) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		TLSConfig:         tlsCfg,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+}
+
+func sanitizeRedirectHost(hostHeader, fallbackDomain string) string {
+	if fallbackDomain != "" {
+		return fallbackDomain
+	}
+	h := strings.TrimSpace(hostHeader)
+	if hostOnly, _, err := net.SplitHostPort(h); err == nil {
+		h = hostOnly
+	}
+	if h == "" || strings.ContainsAny(h, "/\\ \r\n\t@") {
+		return ""
+	}
+	return h
+}
+
+func autoStartBotIfEnabled(cfg *config.Config) {
+	if database.GetSetting("tg_bot_enabled") != "true" {
+		return
+	}
+	token := strings.TrimSpace(database.GetSetting("tg_bot_token"))
+	if token == "" {
+		return
+	}
+	adminIDs := strings.TrimSpace(database.GetSetting("tg_admin_ids"))
+	panelURL := fmt.Sprintf("http://127.0.0.1:%d", cfg.Port)
+	botDir := filepath.Join(cfg.BaseDir, "bot")
+
+	// Small delay so the HTTP listener is ready before the bot calls the API.
+	time.Sleep(500 * time.Millisecond)
+	if err := botmanager.Start(botDir, token, adminIDs, panelURL, cfg.SecretKey); err != nil {
+		log.Printf("Warning: failed to auto-start Telegram bot: %v", err)
+	}
+}
 
 func main() {
 	testMode := flag.Bool("test", false, "spin up C + Rust proxies on test ports, print tg:// links, wait for Ctrl+C")
@@ -31,10 +84,10 @@ func main() {
 		proxy.ContainerPfx = cfg.ContainerPfx
 		proxy.DockerHostIP = cfg.DockerHostIP
 		proxy.DataHostPath = cfg.DataHostPath
+		proxy.DataDir = cfg.DataDir
 
 		ip := *testIP
 		if ip == "" {
-			// Quick auto-detect
 			ip = os.Getenv("TEST_SERVER_IP")
 		}
 		if ip == "" {
@@ -57,65 +110,86 @@ func main() {
 	proxy.ContainerPfx = cfg.ContainerPfx
 	proxy.DockerHostIP = cfg.DockerHostIP
 	proxy.DataHostPath = cfg.DataHostPath
+	proxy.DataDir = cfg.DataDir
+
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 
 	// Background tasks
-	go proxy.TrafficCollector(cfg.StatsInterval)
-	go proxy.ExpiryChecker()
-
-	router := web.NewRouter(cfg)
+	go proxy.TrafficCollector(bgCtx, cfg.StatsInterval)
+	go proxy.ExpiryChecker(bgCtx)
 
 	// Check domain: env var first, then DB setting
 	domain := cfg.Domain
 	if domain == "" {
-		var s database.Setting
-		if database.DB.Where("`key` = ?", "panel_domain").First(&s).Error == nil {
-			domain = s.Value
-		}
+		domain = strings.TrimSpace(database.GetSetting("panel_domain"))
 	}
 	cfg.Domain = domain
 
-	// Check for custom SSL certificate
+	router := web.NewRouter(cfg)
+
+	// Check for valid custom SSL certificate (both cert and key must exist and load cleanly)
 	customCert := filepath.Join(cfg.DataDir, "custom-certs", "cert.pem")
 	customKey := filepath.Join(cfg.DataDir, "custom-certs", "key.pem")
-	_, certErr := os.Stat(customCert)
-	hasCustomCert := certErr == nil
+	hasCustomCert := false
+	if _, err1 := os.Stat(customCert); err1 == nil {
+		if _, err2 := os.Stat(customKey); err2 == nil {
+			if _, err3 := tls.LoadX509KeyPair(customCert, customKey); err3 == nil {
+				hasCustomCert = true
+			} else {
+				log.Printf("Warning: custom SSL cert/key invalid (%v); falling back", err3)
+			}
+		} else {
+			log.Printf("Warning: custom cert found without matching key.pem; falling back")
+		}
+	}
+
+	var servers []*http.Server
+	errCh := make(chan error, 3)
 
 	if hasCustomCert {
-		// Custom SSL certificate
 		// HTTP :80 — redirect to HTTPS
+		redirectSrv := newHTTPServer(":80", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			host := sanitizeRedirectHost(r.Host, cfg.Domain)
+			if host == "" {
+				http.Error(w, "Invalid Host header", http.StatusBadRequest)
+				return
+			}
+			target := "https://" + host + r.URL.RequestURI()
+			http.Redirect(w, r, target, http.StatusMovedPermanently)
+		}), nil)
+		servers = append(servers, redirectSrv)
 		go func() {
 			log.Printf("HTTP :80 → HTTPS redirect")
-			redirect := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				target := "https://" + r.Host + r.URL.RequestURI()
-				http.Redirect(w, r, target, http.StatusMovedPermanently)
-			})
-			if err := http.ListenAndServe(":80", redirect); err != nil {
+			if err := redirectSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				log.Printf("HTTP listener error: %v", err)
 			}
 		}()
 
 		// Internal HTTP API for bot/internal access
+		internalAddr := fmt.Sprintf("127.0.0.1:%d", cfg.Port)
+		internalSrv := newHTTPServer(internalAddr, router.Handler(), nil)
+		servers = append(servers, internalSrv)
 		go func() {
-			addr := fmt.Sprintf("127.0.0.1:%d", cfg.Port)
-			log.Printf("Internal API on http://%s", addr)
-			if err := http.ListenAndServe(addr, router.Handler()); err != nil {
+			log.Printf("Internal API on http://%s", internalAddr)
+			if err := internalSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				log.Printf("Internal HTTP listener error: %v", err)
 			}
 		}()
 
+		httpsSrv := newHTTPServer(":443", router.Handler(), &tls.Config{
+			MinVersion: tls.VersionTLS12,
+		})
+		servers = append(servers, httpsSrv)
+
 		log.Printf("MTProxy Panel starting on https://:443 (custom certificate)")
 		log.Printf("Default username: %s", cfg.DefaultUser)
+		go autoStartBotIfEnabled(cfg)
 
-		server := &http.Server{
-			Addr:    ":443",
-			Handler: router.Handler(),
-			TLSConfig: &tls.Config{
-				MinVersion: tls.VersionTLS12,
-			},
-		}
-		if err := server.ListenAndServeTLS(customCert, customKey); err != nil {
-			log.Fatalf("HTTPS server failed: %v", err)
-		}
+		go func() {
+			if err := httpsSrv.ListenAndServeTLS(customCert, customKey); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- fmt.Errorf("HTTPS server failed: %w", err)
+			}
+		}()
 	} else if domain != "" {
 		// Auto-SSL via Let's Encrypt
 		certDir := filepath.Join(cfg.DataDir, "certs")
@@ -126,46 +200,88 @@ func main() {
 		}
 
 		// HTTP :80 — ACME challenges + redirect to HTTPS
+		acmeSrv := newHTTPServer(":80", manager.HTTPHandler(nil), nil)
+		servers = append(servers, acmeSrv)
 		go func() {
-			log.Printf("HTTP  → https://%s (redirect + ACME)", domain)
-			if err := http.ListenAndServe(":80", manager.HTTPHandler(nil)); err != nil {
+			log.Printf("HTTP → https://%s (redirect + ACME)", domain)
+			if err := acmeSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				log.Printf("HTTP listener error: %v", err)
 			}
 		}()
 
 		// Internal HTTP API for bot/internal access
+		internalAddr := fmt.Sprintf("127.0.0.1:%d", cfg.Port)
+		internalSrv := newHTTPServer(internalAddr, router.Handler(), nil)
+		servers = append(servers, internalSrv)
 		go func() {
-			addr := fmt.Sprintf("127.0.0.1:%d", cfg.Port)
-			log.Printf("Internal API on http://%s", addr)
-			if err := http.ListenAndServe(addr, router.Handler()); err != nil {
+			log.Printf("Internal API on http://%s", internalAddr)
+			if err := internalSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				log.Printf("Internal HTTP listener error: %v", err)
 			}
 		}()
 
-		server := &http.Server{
-			Addr:    ":443",
-			Handler: router.Handler(),
-			TLSConfig: &tls.Config{
-				GetCertificate: manager.GetCertificate,
-				MinVersion:     tls.VersionTLS12,
-			},
-		}
+		httpsSrv := newHTTPServer(":443", router.Handler(), &tls.Config{
+			GetCertificate: manager.GetCertificate,
+			MinVersion:     tls.VersionTLS12,
+		})
+		servers = append(servers, httpsSrv)
 
 		log.Printf("MTProxy Panel starting on https://%s", domain)
 		log.Printf("Default username: %s", cfg.DefaultUser)
+		go autoStartBotIfEnabled(cfg)
 
-		if err := server.ListenAndServeTLS("", ""); err != nil {
-			log.Fatalf("HTTPS server failed: %v", err)
-		}
+		go func() {
+			if err := httpsSrv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- fmt.Errorf("HTTPS server failed: %w", err)
+			}
+		}()
 	} else {
 		// Plain HTTP
 		addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
+		httpSrv := newHTTPServer(addr, router.Handler(), nil)
+		servers = append(servers, httpSrv)
+
 		log.Printf("MTProxy Panel starting on http://%s", addr)
 		log.Printf("Default username: %s", cfg.DefaultUser)
 		log.Printf("Tip: set PANEL_DOMAIN or panel_domain in settings to enable auto-SSL")
+		go autoStartBotIfEnabled(cfg)
 
-		if err := router.Run(addr); err != nil {
-			log.Fatalf("Failed to start server: %v", err)
+		go func() {
+			if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- fmt.Errorf("HTTP server failed: %w", err)
+			}
+		}()
+	}
+
+	// Wait for signal or fatal server error
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+
+	exitCode := 0
+	select {
+	case err := <-errCh:
+		log.Printf("Fatal: %v", err)
+		exitCode = 1
+	case sig := <-sigCh:
+		log.Printf("Received signal %s, shutting down gracefully...", sig)
+	}
+
+	bgCancel()
+	_ = botmanager.Stop()
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer shutdownCancel()
+	for _, srv := range servers {
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("Server shutdown warning (%s): %v", srv.Addr, err)
 		}
+	}
+
+	if err := database.Close(); err != nil {
+		log.Printf("Database close warning: %v", err)
+	}
+	log.Printf("Shutdown complete")
+	if exitCode != 0 {
+		os.Exit(exitCode)
 	}
 }

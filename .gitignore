@@ -10,6 +10,11 @@ __pycache__/
 *.pyc
 *.pyo
 bot/.venv/
+.pytest_cache/
+
+# Tests
+*_test.go
+bot/tests/
 
 # IDE
 .idea/

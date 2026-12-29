@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -14,33 +15,90 @@ import (
 	"mtproxy-panel/database"
 )
 
-var ContainerPfx = "mtproxy-"
+var (
+	ContainerPfx = "mtproxy-"
+	DataDir      = "data"
+)
 
 func ContainerName(proxyID uint) string {
 	return fmt.Sprintf("%s%d", ContainerPfx, proxyID)
 }
 
+func dockerCmd(timeout time.Duration, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return exec.CommandContext(ctx, "docker", args...).CombinedOutput()
+}
+
+func dockerOutput(timeout time.Duration, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return exec.CommandContext(ctx, "docker", args...).Output()
+}
+
 // ── Secret generation ────────────────────────────────────────────────────
 
-// GenerateSecret creates an ee-prefixed 32-hex-char secret.
-// At 32 hex chars (16 bytes) the Telegram client uses "simple" mode —
-// the entire 16 bytes (including the leading 0xEE byte) ARE the key.
-// Fake-TLS (SNI masquerading) requires ≥17 bytes: 1-byte 0xEE prefix +
-// 16-byte key + domain bytes, i.e. ≥34 hex chars.
-func GenerateSecret(fakeTLSDomain string) string {
-	domainHex := hex.EncodeToString([]byte(fakeTLSDomain))
-	needed := 30 - len(domainHex)
-	if needed > 0 {
-		randBytes := make([]byte, (needed+1)/2)
-		rand.Read(randBytes)
-		return "ee" + domainHex + hex.EncodeToString(randBytes)[:needed]
+func randomHex16() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		log.Fatalf("crypto/rand failed: %v", err)
 	}
-	return "ee" + domainHex[:30]
+	return hex.EncodeToString(b)
+}
+
+// GenerateSecret creates a cryptographically random 32-hex-char (16-byte) secret.
+func GenerateSecret(_ string) string {
+	return randomHex16()
+}
+
+// GenerateSecretForBackend creates a secret appropriate for the target backend:
+//   - "telemt": true Fake-TLS secret: "ee" + 32-hex random key + hex(domain)
+//   - "official": 32-hex (16-byte) random key required by telegrammessenger/proxy
+func GenerateSecretForBackend(backend, fakeTLSDomain string) string {
+	key := randomHex16()
+	if backend == "telemt" {
+		domain := strings.TrimSpace(fakeTLSDomain)
+		if domain == "" {
+			domain = "google.com"
+		}
+		return "ee" + key + hex.EncodeToString([]byte(domain))
+	}
+	return key
 }
 
 // BuildTgLink generates the tg:// proxy link.
 func BuildTgLink(serverIP string, port int, secret, backend, domain string) string {
-	return fmt.Sprintf("tg://proxy?server=%s&port=%d&secret=%s", serverIP, port, secret)
+	linkSecret := secret
+	// Keep dynamic domain in sync for telemt Fake-TLS secrets (>32 hex chars).
+	// Legacy 32-char secrets are preserved as-is for backward compatibility.
+	if backend == "telemt" && len(secret) > 32 && strings.TrimSpace(domain) != "" {
+		linkSecret = "ee" + ExtractKey(secret) + hex.EncodeToString([]byte(strings.TrimSpace(domain)))
+	}
+	return fmt.Sprintf("tg://proxy?server=%s&port=%d&secret=%s", serverIP, port, linkSecret)
+}
+
+func maskSecretArgs(args []string) string {
+	masked := make([]string, len(args))
+	copy(masked, args)
+	for i := 0; i < len(masked); i++ {
+		if strings.HasPrefix(masked[i], "SECRET=") {
+			val := strings.TrimPrefix(masked[i], "SECRET=")
+			if len(val) > 6 {
+				masked[i] = "SECRET=" + val[:6] + "***"
+			} else {
+				masked[i] = "SECRET=***"
+			}
+		} else if masked[i] == "-S" && i+1 < len(masked) {
+			val := masked[i+1]
+			if len(val) > 6 {
+				masked[i+1] = val[:6] + "***"
+			} else {
+				masked[i+1] = "***"
+			}
+			i++
+		}
+	}
+	return strings.Join(masked, " ")
 }
 
 // ── Container lifecycle ──────────────────────────────────────────────────
@@ -57,7 +115,7 @@ func StartProxy(proxyID uint, port int, clients []ClientEntry, domain string, ba
 
 	// Auto-pull image if missing
 	img := backend.Info().Image
-	if out, _ := exec.Command("docker", "images", "-q", img).Output(); len(strings.TrimSpace(string(out))) == 0 {
+	if out, _ := dockerOutput(10*time.Second, "images", "-q", img); len(strings.TrimSpace(string(out))) == 0 {
 		log.Printf("Image %s not found, pulling...", img)
 		if err := backend.PullImage(); err != nil {
 			return "", fmt.Errorf("failed to pull image %s: %w", img, err)
@@ -65,16 +123,23 @@ func StartProxy(proxyID uint, port int, clients []ClientEntry, domain string, ba
 	}
 
 	args := backend.BuildRunArgs(name, port, clients, domain, adTag)
-	log.Printf("Starting container: docker %s", strings.Join(args, " "))
+	if len(args) == 0 {
+		return "", fmt.Errorf("backend returned empty run args")
+	}
+	log.Printf("Starting container: docker %s", maskSecretArgs(args))
 
-	out, err := exec.Command("docker", args...).CombinedOutput()
+	out, err := dockerCmd(30*time.Second, args...)
 	if err != nil {
 		return "", fmt.Errorf("docker run failed: %s", strings.TrimSpace(string(out)))
 	}
 
 	containerID := strings.TrimSpace(string(out))
-	log.Printf("Started container %s (ID: %.12s) with %d secret(s) [%s]",
-		name, containerID, len(clients), backend.Info().Name)
+	shortID := containerID
+	if len(shortID) > 12 {
+		shortID = shortID[:12]
+	}
+	log.Printf("Started container %s (ID: %s) with %d secret(s) [%s]",
+		name, shortID, len(clients), backend.Info().Name)
 
 	// For telemt: sync user quotas/expiry after container is ready
 	if backendID == "telemt" {
@@ -86,8 +151,8 @@ func StartProxy(proxyID uint, port int, clients []ClientEntry, domain string, ba
 
 func StopProxy(proxyID uint) {
 	name := ContainerName(proxyID)
-	exec.Command("docker", "stop", "-t", "2", name).Run()
-	exec.Command("docker", "rm", "-f", name).Run()
+	_, _ = dockerCmd(10*time.Second, "stop", "-t", "2", name)
+	_, _ = dockerCmd(10*time.Second, "rm", "-f", name)
 }
 
 func RestartProxy(proxyID uint, port int, clients []ClientEntry, domain string, backendID string, adTag string) (string, error) {
@@ -129,11 +194,12 @@ type ContainerStatus struct {
 
 func GetContainerStatus(proxyID uint) ContainerStatus {
 	name := ContainerName(proxyID)
-	out, err := exec.Command(
-		"docker", "inspect", "--format",
+	out, err := dockerOutput(
+		5*time.Second,
+		"inspect", "--format",
 		"{{.State.Status}}|{{.State.StartedAt}}|{{.State.Running}}",
 		name,
-	).Output()
+	)
 	if err != nil {
 		return ContainerStatus{Status: "stopped"}
 	}
@@ -149,6 +215,46 @@ func GetContainerStatus(proxyID uint) ContainerStatus {
 	return status
 }
 
+// GetContainerStatuses inspects all given proxy containers in a single docker CLI call.
+func GetContainerStatuses(proxyIDs []uint) map[uint]ContainerStatus {
+	result := make(map[uint]ContainerStatus, len(proxyIDs))
+	if len(proxyIDs) == 0 {
+		return result
+	}
+
+	nameToID := make(map[string]uint, len(proxyIDs))
+	args := make([]string, 0, len(proxyIDs)+3)
+	args = append(args, "inspect", "--format", "{{.Name}}|{{.State.Status}}|{{.State.StartedAt}}|{{.State.Running}}")
+	for _, id := range proxyIDs {
+		name := ContainerName(id)
+		nameToID[name] = id
+		result[id] = ContainerStatus{Status: "stopped"}
+		args = append(args, name)
+	}
+
+	// docker inspect writes found containers to stdout even when missing ones cause non-zero exit
+	out, _ := dockerOutput(5*time.Second, args...)
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "|")
+		if len(parts) < 4 {
+			continue
+		}
+		cname := strings.TrimPrefix(parts[0], "/")
+		if id, ok := nameToID[cname]; ok {
+			result[id] = ContainerStatus{
+				Status:    parts[1],
+				StartedAt: parts[2],
+				Running:   parts[3] == "true",
+			}
+		}
+	}
+	return result
+}
+
 type ContainerStats struct {
 	CPU    string `json:"cpu"`
 	Memory string `json:"memory"`
@@ -158,11 +264,12 @@ type ContainerStats struct {
 
 func GetContainerStats(proxyID uint) ContainerStats {
 	name := ContainerName(proxyID)
-	out, err := exec.Command(
-		"docker", "stats", "--no-stream", "--format",
+	out, err := dockerOutput(
+		10*time.Second,
+		"stats", "--no-stream", "--format",
 		"{{.CPUPerc}}|{{.MemUsage}}|{{.NetIO}}",
 		name,
-	).Output()
+	)
 	if err != nil {
 		return ContainerStats{CPU: "0%", Memory: "0", NetRx: "0B", NetTx: "0B"}
 	}
@@ -188,8 +295,14 @@ func GetContainerStats(proxyID uint) ContainerStats {
 }
 
 func GetContainerLogs(proxyID uint, tail int) string {
+	if tail <= 0 {
+		tail = 50
+	}
+	if tail > 2000 {
+		tail = 2000
+	}
 	name := ContainerName(proxyID)
-	out, err := exec.Command("docker", "logs", "--tail", strconv.Itoa(tail), name).CombinedOutput()
+	out, err := dockerCmd(10*time.Second, "logs", "--tail", strconv.Itoa(tail), name)
 	if err != nil {
 		return ""
 	}
@@ -217,7 +330,7 @@ func ParseNetBytes(s string) int64 {
 	for _, entry := range suffixes {
 		if strings.HasSuffix(s, entry.suffix) {
 			numStr := strings.TrimSpace(s[:len(s)-len(entry.suffix)])
-			if val, err := strconv.ParseFloat(numStr, 64); err == nil {
+			if val, err := strconv.ParseFloat(numStr, 64); err == nil && val >= 0 {
 				return int64(val * entry.mult)
 			}
 		}
@@ -227,88 +340,112 @@ func ParseNetBytes(s string) int64 {
 
 // ── Background tasks ─────────────────────────────────────────────────────
 
-func TrafficCollector(intervalSec int) {
+func TrafficCollector(ctx context.Context, intervalSec int) {
+	if intervalSec <= 0 {
+		intervalSec = 10
+	}
+	ticker := time.NewTicker(time.Duration(intervalSec) * time.Second)
+	defer ticker.Stop()
+
 	for {
-		time.Sleep(time.Duration(intervalSec) * time.Second)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			CollectTrafficOnce()
+		}
+	}
+}
 
-		var proxies []database.Proxy
-		database.DB.Where("enabled = ?", true).Preload("Clients").Find(&proxies)
+// CollectTrafficOnce runs one traffic-collection pass across all enabled proxies.
+func CollectTrafficOnce() {
+	var proxies []database.Proxy
+	database.DB.Where("enabled = ?", true).Preload("Clients").Find(&proxies)
 
-		for i := range proxies {
-			p := &proxies[i]
-			backend := GetBackend(p.Backend)
+	now := time.Now().Unix()
 
-			if um, ok := backend.(UserManager); ok {
-				users, err := um.ListUsers(p.Port)
-				if err != nil {
-					log.Printf("Warning: telemt API unreachable for proxy %d (port %d): %v — falling back to docker stats",
-						p.ID, p.Port, err)
-					collectDockerStats(p)
-					continue
-				}
+	for i := range proxies {
+		p := &proxies[i]
+		backend := GetBackend(p.Backend)
 
-				clients := p.Clients
-
-				var totalDeltaDown, totalDeltaUp int64
-				needConfigRefresh := false
-				for j := range clients {
-					cl := &clients[j]
-					for _, u := range users {
-						if MatchSecret(cl.Secret, u.Secret) {
-							deltaOctets := u.TotalOctets - cl.LastStatOctets
-							if deltaOctets < 0 {
-								deltaOctets = u.TotalOctets
-							}
-
-							half := deltaOctets / 2
-							upDelta := deltaOctets - half
-							newDown := cl.TrafficDown + half
-							newUp := cl.TrafficUp + upDelta
-
-							database.DB.Model(cl).Updates(map[string]interface{}{
-								"traffic_down":     newDown,
-								"traffic_up":       newUp,
-								"last_stat_octets": u.TotalOctets,
-							})
-
-							totalDeltaDown += half
-							totalDeltaUp += upDelta
-
-							if cl.TrafficLimit > 0 && (newDown+newUp) >= cl.TrafficLimit && cl.Enabled {
-								database.DB.Model(cl).Update("enabled", false)
-								um.RemoveUser(p.Port, u.Username)
-								log.Printf("Client %s (proxy %d) disabled: traffic limit exceeded (%d/%d)",
-									cl.Name, p.ID, newDown+newUp, cl.TrafficLimit)
-								needConfigRefresh = true
-							}
-							break
-						}
-					}
-				}
-
-				// Update config so disabled users stay gone after container restart
-				if needConfigRefresh {
-					RefreshConfig(p)
-				}
-
-				if totalDeltaDown > 0 || totalDeltaUp > 0 {
-					newProxyDown := p.TrafficDown + totalDeltaDown
-					newProxyUp := p.TrafficUp + totalDeltaUp
-					database.DB.Model(p).Updates(map[string]interface{}{
-						"traffic_down": newProxyDown,
-						"traffic_up":   newProxyUp,
-					})
-
-					if p.TrafficLimit > 0 && (newProxyDown+newProxyUp) >= p.TrafficLimit {
-						database.DB.Model(p).Update("enabled", false)
-						StopProxy(p.ID)
-						log.Printf("Proxy %d disabled: traffic limit exceeded (%d/%d)",
-							p.ID, newProxyDown+newProxyUp, p.TrafficLimit)
-					}
-				}
-			} else {
+		if um, ok := backend.(UserManager); ok {
+			users, err := um.ListUsers(p.Port)
+			if err != nil {
+				log.Printf("Warning: telemt API unreachable for proxy %d (port %d): %v — falling back to docker stats",
+					p.ID, p.Port, err)
 				collectDockerStats(p)
+				continue
 			}
+
+			clients := p.Clients
+
+			var totalDeltaDown, totalDeltaUp int64
+			needConfigRefresh := false
+			for j := range clients {
+				cl := &clients[j]
+				for _, u := range users {
+					if MatchSecret(cl.Secret, u.Secret) {
+						deltaOctets := u.TotalOctets - cl.LastStatOctets
+						if deltaOctets < 0 {
+							deltaOctets = u.TotalOctets
+						}
+
+						half := deltaOctets / 2
+						upDelta := deltaOctets - half
+						newDown := cl.TrafficDown + half
+						newUp := cl.TrafficUp + upDelta
+
+						updates := map[string]interface{}{
+							"traffic_down":     newDown,
+							"traffic_up":       newUp,
+							"last_stat_octets": u.TotalOctets,
+						}
+						if u.CurrentConnections > 0 || deltaOctets > 0 {
+							updates["last_online"] = now
+						}
+						database.DB.Model(cl).Updates(updates)
+
+						totalDeltaDown += half
+						totalDeltaUp += upDelta
+
+						if cl.TrafficLimit > 0 && (newDown+newUp) >= cl.TrafficLimit && cl.Enabled {
+							database.DB.Model(cl).Update("enabled", false)
+							if err := um.RemoveUser(p.Port, u.Username); err != nil {
+								log.Printf("Warning: failed to remove user %s from telemt: %v", u.Username, err)
+							}
+							log.Printf("Client %s (proxy %d) disabled: traffic limit exceeded (%d/%d)",
+								cl.Name, p.ID, newDown+newUp, cl.TrafficLimit)
+							needConfigRefresh = true
+						}
+						break
+					}
+				}
+			}
+
+			// Update config so disabled users stay gone after container restart
+			if needConfigRefresh {
+				RefreshConfig(p)
+			}
+
+			if totalDeltaDown > 0 || totalDeltaUp > 0 {
+				newProxyDown := p.TrafficDown + totalDeltaDown
+				newProxyUp := p.TrafficUp + totalDeltaUp
+				database.DB.Model(p).Updates(map[string]interface{}{
+					"traffic_down": newProxyDown,
+					"traffic_up":   newProxyUp,
+				})
+
+				if p.TrafficLimit > 0 && (newProxyDown+newProxyUp) >= p.TrafficLimit {
+					database.DB.Model(p).Updates(map[string]interface{}{
+						"enabled": false, "container_id": "",
+					})
+					StopProxy(p.ID)
+					log.Printf("Proxy %d disabled: traffic limit exceeded (%d/%d)",
+						p.ID, newProxyDown+newProxyUp, p.TrafficLimit)
+				}
+			}
+		} else {
+			collectDockerStats(p)
 		}
 	}
 }
@@ -338,7 +475,9 @@ func collectDockerStats(p *database.Proxy) {
 		})
 
 		if p.TrafficLimit > 0 && (newDown+newUp) >= p.TrafficLimit && p.Enabled {
-			database.DB.Model(p).Update("enabled", false)
+			database.DB.Model(p).Updates(map[string]interface{}{
+				"enabled": false, "container_id": "",
+			})
 			StopProxy(p.ID)
 			log.Printf("Proxy %d disabled: traffic limit exceeded (%d/%d)",
 				p.ID, newDown+newUp, p.TrafficLimit)
@@ -348,25 +487,26 @@ func collectDockerStats(p *database.Proxy) {
 
 // ExtractKey extracts the 32-hex (16-byte) key from a panel secret.
 //
-// 32 hex chars (16 bytes): "simple" mode — the whole string IS the key
-// (the leading 0xEE byte is part of the key, NOT a mode marker).
-//
-// >32 hex chars: proper fake-TLS — strip "ee"/"dd" prefix, first 32 hex = key.
+// 32 hex chars (16 bytes): "simple" mode — the whole string IS the key.
+// >32 hex chars: proper fake-TLS or dd-secure — strip "ee"/"dd" prefix, first 32 hex = key.
 func ExtractKey(secret string) string {
-	if len(secret) <= 32 {
-		s := secret
+	s := strings.ToLower(strings.TrimSpace(secret))
+	if len(s) <= 32 {
 		for len(s) < 32 {
 			s += "0"
 		}
 		return s
 	}
-	// Longer secret: ee + 32hex_key + domain_hex
-	raw := secret
-	if len(raw) >= 2 && (raw[:2] == "ee" || raw[:2] == "dd") {
+	// Longer secret: ee/dd + 32hex_key (+ optional domain_hex)
+	raw := s
+	if strings.HasPrefix(raw, "ee") || strings.HasPrefix(raw, "dd") {
 		raw = raw[2:]
 	}
 	if len(raw) > 32 {
 		raw = raw[:32]
+	}
+	for len(raw) < 32 {
+		raw += "0"
 	}
 	return raw
 }
@@ -374,63 +514,84 @@ func ExtractKey(secret string) string {
 // MatchSecret compares a panel secret with a telemt API secret.
 // telemt may strip the ee/dd prefix, so we try multiple variants.
 func MatchSecret(panelSecret, telemtSecret string) bool {
+	if panelSecret == "" || telemtSecret == "" {
+		return false
+	}
 	if strings.EqualFold(panelSecret, telemtSecret) {
 		return true
 	}
 	if strings.EqualFold(ExtractKey(panelSecret), telemtSecret) {
 		return true
 	}
-	// telemt strips ee/dd prefix even from short (32-char) secrets
-	if len(panelSecret) >= 2 && (panelSecret[:2] == "ee" || panelSecret[:2] == "dd") {
-		if strings.EqualFold(panelSecret[2:], telemtSecret) {
+	// telemt may strip ee/dd prefix even from short (32-char) legacy secrets
+	lower := strings.ToLower(panelSecret)
+	if len(lower) >= 2 && (strings.HasPrefix(lower, "ee") || strings.HasPrefix(lower, "dd")) {
+		if strings.EqualFold(lower[2:], telemtSecret) {
 			return true
 		}
 	}
 	return false
 }
 
-func ExpiryChecker() {
+func ExpiryChecker(ctx context.Context) {
+	ticker := time.NewTicker(60 * time.Second)
+	defer ticker.Stop()
+
 	for {
-		time.Sleep(60 * time.Second)
-		n, expiredClients := database.DisableExpiredClients()
-		if n > 0 {
-			log.Printf("Disabled %d expired client(s)", n)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			CheckExpiredOnce()
+		}
+	}
+}
 
-			proxyClients := make(map[uint][]database.Client)
-			for _, cl := range expiredClients {
-				proxyClients[cl.ProxyID] = append(proxyClients[cl.ProxyID], cl)
+// CheckExpiredOnce disables expired clients and syncs proxy backends.
+func CheckExpiredOnce() {
+	n, expiredClients := database.DisableExpiredClients()
+	if n == 0 {
+		return
+	}
+	log.Printf("Disabled %d expired client(s)", n)
+
+	proxyClients := make(map[uint][]database.Client)
+	for _, cl := range expiredClients {
+		proxyClients[cl.ProxyID] = append(proxyClients[cl.ProxyID], cl)
+	}
+
+	for pid, cls := range proxyClients {
+		var p database.Proxy
+		if database.DB.First(&p, pid).Error != nil || !p.Enabled {
+			continue
+		}
+
+		backend := GetBackend(p.Backend)
+		if um, ok := backend.(UserManager); ok {
+			// Telemt: remove expired users via API
+			for _, cl := range cls {
+				if err := um.RemoveUser(p.Port, fmt.Sprintf("user_%d", cl.ID)); err != nil {
+					log.Printf("Warning: failed to remove expired user_%d from telemt: %v", cl.ID, err)
+				}
 			}
-
-			for pid, cls := range proxyClients {
-				var p database.Proxy
-				if database.DB.First(&p, pid).Error != nil || !p.Enabled {
-					continue
-				}
-
-				backend := GetBackend(p.Backend)
-				if um, ok := backend.(UserManager); ok {
-					// Telemt: remove expired users via API
-					for _, cl := range cls {
-						um.RemoveUser(p.Port, fmt.Sprintf("user_%d", cl.ID))
-					}
-					// Update config file for future container restarts
-					RefreshConfig(&p)
+			// Update config file for future container restarts
+			RefreshConfig(&p)
+		} else {
+			// Official: restart container with remaining secrets
+			dbClients := database.GetEnabledClients(p.ID)
+			entries := ClientEntriesFromDB(dbClients)
+			if len(entries) > 0 {
+				cid, err := StartProxy(p.ID, p.Port, entries, p.FakeTLSDomain, p.Backend, p.AdTag)
+				if err != nil {
+					log.Printf("Warning: failed to restart proxy %d after client expiry: %v", p.ID, err)
 				} else {
-					// Official: restart container with remaining secrets
-					dbClients := database.GetEnabledClients(p.ID)
-					entries := ClientEntriesFromDB(dbClients)
-					if len(entries) > 0 {
-						cid, err := StartProxy(p.ID, p.Port, entries, p.FakeTLSDomain, p.Backend, p.AdTag)
-						if err == nil {
-							database.DB.Model(&p).Update("container_id", cid)
-						}
-					} else {
-						StopProxy(p.ID)
-						database.DB.Model(&p).Updates(map[string]interface{}{
-							"enabled": false, "container_id": "",
-						})
-					}
+					database.DB.Model(&p).Update("container_id", cid)
 				}
+			} else {
+				StopProxy(p.ID)
+				database.DB.Model(&p).Updates(map[string]interface{}{
+					"enabled": false, "container_id": "",
+				})
 			}
 		}
 	}

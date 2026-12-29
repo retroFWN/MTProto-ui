@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Proxies — MTProxy Panel</title>
     <link href="/static/css/style.css" rel="stylesheet">
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css" rel="stylesheet">
     <style>
         .engine-toggle { display: flex; gap: 8px; margin-top: 6px; }
         .engine-btn {
@@ -32,7 +32,7 @@
     <div id="toast" class="toast"></div>
 
     <div class="sidebar">
-        <div class="sidebar-brand"><i class="fas fa-paper-plane"></i><div><div class="name" data-i18n="app_name"></div><div class="ver">v1.2.0</div></div></div>
+        <div class="sidebar-brand"><i class="fas fa-paper-plane"></i><div><div class="name" data-i18n="app_name"></div><div class="ver">v1.3.0</div></div></div>
         <nav>
             <a href="/panel"><i class="fas fa-chart-line"></i> <span data-i18n="nav_dashboard"></span></a>
             <a href="/panel/proxies" class="active"><i class="fas fa-server"></i> <span data-i18n="nav_proxies"></span></a>
@@ -99,10 +99,10 @@
                 <label data-i18n="label_expiry_days"></label>
                 <input type="number" id="clientExpiry" value="0" min="0">
                 <div class="flex gap-2 mt-2">
-                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('clientExpiry').value=7">7д</button>
-                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('clientExpiry').value=30">30д</button>
-                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('clientExpiry').value=90">90д</button>
-                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('clientExpiry').value=365">365д</button>
+                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('clientExpiry').value=7" data-i18n="days_7"></button>
+                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('clientExpiry').value=30" data-i18n="days_30"></button>
+                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('clientExpiry').value=90" data-i18n="days_90"></button>
+                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('clientExpiry').value=365" data-i18n="days_365"></button>
                 </div>
             </div>
             <div class="flex gap-2" style="justify-content:flex-end">
@@ -126,9 +126,9 @@
                 <input type="number" id="editClientExpiry" value="0" min="-1">
                 <p id="editClientExpiryInfo" class="mt-2" style="font-size:12px;color:var(--text-secondary)"></p>
                 <div class="flex gap-2 mt-2">
-                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('editClientExpiry').value=7">7д</button>
-                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('editClientExpiry').value=30">30д</button>
-                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('editClientExpiry').value=90">90д</button>
+                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('editClientExpiry').value=7" data-i18n="days_7"></button>
+                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('editClientExpiry').value=30" data-i18n="days_30"></button>
+                    <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('editClientExpiry').value=90" data-i18n="days_90"></button>
                     <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('editClientExpiry').value=-1">∞</button>
                 </div>
             </div>
@@ -254,7 +254,7 @@
                         <div><div class="stat-label">${t('stat_uptime')}</div><div class="font-bold">${formatUptime(s.uptime_seconds || 0)}</div></div>`;
                 }
 
-                html += `<div class="card">
+                html += `<div class="card" data-proxy-id="${p.id}">
                     <div class="flex items-center justify-between mb-4">
                         <div class="flex items-center gap-3">
                             <i class="fas fa-server text-xl" style="color:${running?'var(--success)':'var(--danger)'}"></i>
@@ -335,7 +335,7 @@
                     const onlineText = isOnline ? t('client_online') : t('client_offline');
                     const conns = u ? u.current_connections : 0;
                     const ips = u ? u.active_unique_ips : 0;
-                    const ipList = (u && u.active_ips && u.active_ips.length) ? `<div style="font-size:11px;color:var(--text-secondary)">${u.active_ips.join(', ')}</div>` : '';
+                    const ipList = (u && u.active_ips && u.active_ips.length) ? `<div style="font-size:11px;color:var(--text-secondary)">${u.active_ips.map(esc).join(', ')}</div>` : '';
 
                     liveStatsHtml = `
                         <div class="client-card-stat">
@@ -365,8 +365,8 @@
                     </div>
 
                     <div class="client-card-secret">
-                        <code onclick="copyToClipboard('${esc(c.secret)}')" title="${t('click_to_copy')}">${esc(c.secret)}</code>
-                        <button class="btn btn-outline btn-sm" onclick="copyToClipboard('${esc(c.secret)}')"><i class="fas fa-copy"></i></button>
+                        <code data-copy="${esc(c.secret)}" onclick="copyFromAttr(this)" title="${t('click_to_copy')}">${esc(c.secret)}</code>
+                        <button class="btn btn-outline btn-sm" data-copy="${esc(c.secret)}" onclick="copyFromAttr(this)"><i class="fas fa-copy"></i></button>
                     </div>
 
                     <div class="${gridClass}">
@@ -384,7 +384,7 @@
                     </div>
 
                     <div class="client-card-actions">
-                        <button class="btn btn-outline btn-sm" onclick="copyToClipboard('${esc(c.tg_link)}')"><i class="fas fa-link mr-1"></i>${t('btn_copy_link')}</button>
+                        <button class="btn btn-outline btn-sm" data-copy="${esc(c.tg_link)}" onclick="copyFromAttr(this)"><i class="fas fa-link mr-1"></i>${t('btn_copy_link')}</button>
                         <button class="btn btn-outline btn-sm" onclick="resetTraffic(${proxyId},${c.id})"><i class="fas fa-undo mr-1"></i>${t('btn_reset_traffic')}</button>
                     </div>
                 </div>`;
@@ -405,6 +405,10 @@
     }
 
     function showCreateModal() {
+        document.getElementById('proxyName').value = '';
+        document.getElementById('proxyPort').value = '10443';
+        document.getElementById('proxyDomain').value = 'google.com';
+        document.getElementById('proxyAdTag').value = '';
         api('/api/settings').then(s => {
             const def = s.proxy_backend || 'official';
             document.getElementById('proxyBackend').value = def;
@@ -417,21 +421,30 @@
     }
     function showAddClientModal(id) {
         document.getElementById('clientProxyId').value = id;
+        document.getElementById('clientName').value = '';
+        document.getElementById('clientTrafficLimit').value = '0';
+        document.getElementById('clientExpiry').value = '0';
         applyI18n();
         document.getElementById('addClientModal').classList.add('active');
     }
     function hideModal(id) { document.getElementById(id).classList.remove('active'); }
 
     async function createProxy() {
+        const name = document.getElementById('proxyName').value.trim();
+        const port = parseInt(document.getElementById('proxyPort').value, 10);
+        if (!name) { toast(t('err_fill_fields'), 'error'); return; }
+        if (!Number.isInteger(port) || port < 1 || port > 65535) { toast(t('err_invalid_port'), 'error'); return; }
         try {
             await api('/api/proxies', { method: 'POST', body: JSON.stringify({
-                name: document.getElementById('proxyName').value,
-                port: parseInt(document.getElementById('proxyPort').value),
-                fake_tls_domain: document.getElementById('proxyDomain').value,
-                ad_tag: document.getElementById('proxyAdTag').value,
+                name,
+                port,
+                fake_tls_domain: document.getElementById('proxyDomain').value.trim(),
+                ad_tag: document.getElementById('proxyAdTag').value.trim(),
                 backend: document.getElementById('proxyBackend').value,
             })});
-            hideModal('createModal'); toast(t('toast_proxy_created')); loadProxies();
+            hideModal('createModal'); toast(t('toast_proxy_created'));
+            await loadProxies();
+            setTimeout(refresh, 2000);
         } catch (e) { toast(e.message, 'error'); }
     }
 
@@ -450,15 +463,22 @@
 
     async function saveProxy() {
         const id = document.getElementById('editProxyId').value;
+        const name = document.getElementById('editProxyName').value.trim();
+        const port = parseInt(document.getElementById('editProxyPort').value, 10);
+        const trafficLimit = parseInt(document.getElementById('editProxyTrafficLimit').value, 10);
+        if (!name) { toast(t('err_fill_fields'), 'error'); return; }
+        if (!Number.isInteger(port) || port < 1 || port > 65535) { toast(t('err_invalid_port'), 'error'); return; }
         try {
             await api(`/api/proxies/${id}`, { method: 'PUT', body: JSON.stringify({
-                name: document.getElementById('editProxyName').value,
-                port: parseInt(document.getElementById('editProxyPort').value),
-                fake_tls_domain: document.getElementById('editProxyDomain').value,
-                ad_tag: document.getElementById('editProxyAdTag').value,
-                traffic_total_limit: parseInt(document.getElementById('editProxyTrafficLimit').value),
+                name,
+                port,
+                fake_tls_domain: document.getElementById('editProxyDomain').value.trim(),
+                ad_tag: document.getElementById('editProxyAdTag').value.trim(),
+                traffic_total_limit: Number.isFinite(trafficLimit) && trafficLimit >= 0 ? trafficLimit : 0,
             })});
-            hideModal('editModal'); toast(t('toast_proxy_saved')); loadProxies();
+            hideModal('editModal'); toast(t('toast_proxy_saved'));
+            await loadProxies();
+            setTimeout(refresh, 2000);
         } catch (e) { toast(e.message, 'error'); }
     }
 
@@ -485,27 +505,22 @@
             await api(`/api/proxies/${id}/${action}`, { method: 'POST' });
             toast(t(proxyActionToast[action]));
             await loadProxies();
+            if (action === 'start' || action === 'restart') {
+                setTimeout(refresh, 2000);
+            }
         } catch (e) { toast(e.message, 'error'); setCardLoading(id, false); }
         actionInProgress = false;
     }
 
     function setCardLoading(id, loading) {
-        const cards = document.querySelectorAll('.card');
-        for (const card of cards) {
-            const btns = card.querySelectorAll('button');
-            for (const b of btns) {
-                const onclick = b.getAttribute('onclick') || '';
-                if (onclick.includes(`(${id}`) || onclick.includes(`(${id},`)) {
-                    if (loading) {
-                        card.style.opacity = '0.5';
-                        card.style.pointerEvents = 'none';
-                    } else {
-                        card.style.opacity = '';
-                        card.style.pointerEvents = '';
-                    }
-                    return;
-                }
-            }
+        const card = document.querySelector(`.card[data-proxy-id="${id}"]`);
+        if (!card) return;
+        if (loading) {
+            card.style.opacity = '0.5';
+            card.style.pointerEvents = 'none';
+        } else {
+            card.style.opacity = '';
+            card.style.pointerEvents = '';
         }
     }
     async function showLogs(id) { try { const d = await api(`/api/proxies/${id}/logs?tail=100`); document.getElementById('logsContent').textContent = d.logs || t('no_logs'); document.getElementById('logsModal').classList.add('active'); } catch (e) { toast(e.message, 'error'); } }
