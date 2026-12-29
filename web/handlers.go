@@ -728,6 +728,7 @@ func ListClients(c *gin.Context) {
 			"expiry_time":   cl.ExpiryTime,
 			"last_online":   cl.LastOnline,
 			"created_at":    cl.CreatedAt,
+			"proxy_backend": p.Backend,
 			"tg_link":       proxy.BuildTgLink(serverIP, p.Port, cl.Secret, p.Backend, p.FakeTLSDomain),
 		})
 	}

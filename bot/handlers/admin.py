@@ -44,14 +44,19 @@ async def show_client_list(
         icon = "✅" if c.get("enabled") else "⛔"
         name = str(c.get("name", "—"))
         cid = c.get("id")
-        total = format_bytes(c.get("traffic_up", 0) + c.get("traffic_down", 0))
-        limit = c.get("traffic_limit", 0)
-        traffic_str = total
-        if limit > 0:
-            traffic_str += f" / {format_bytes(limit)}"
+        is_telemt = c.get("proxy_backend", "telemt") == "telemt"
+        if is_telemt:
+            total = format_bytes(c.get("traffic_up", 0) + c.get("traffic_down", 0))
+            limit = c.get("traffic_limit", 0)
+            traffic_str = total
+            if limit > 0:
+                traffic_str += f" / {format_bytes(limit)}"
+            label = f"{icon} {name} — {traffic_str}"
+        else:
+            label = f"{icon} {name}"
 
         buttons.append([InlineKeyboardButton(
-            text=f"{icon} {name} — {traffic_str}",
+            text=label,
             callback_data=f"cl:{proxy_id}:{cid}",
         )])
 
@@ -81,12 +86,7 @@ async def show_client_detail(
 
     enabled = c.get("enabled", True)
     status = "✅ Активен" if enabled else "⛔ Отключён"
-    up = format_bytes(c.get("traffic_up", 0))
-    down = format_bytes(c.get("traffic_down", 0))
-    total_bytes = c.get("traffic_up", 0) + c.get("traffic_down", 0)
-    total = format_bytes(total_bytes)
-    limit = c.get("traffic_limit", 0)
-    limit_str = format_bytes(limit) if limit > 0 else "∞"
+    is_telemt = c.get("proxy_backend", "telemt") == "telemt"
 
     expiry = c.get("expiry_time", 0)
     if expiry and expiry > 0:
@@ -101,12 +101,21 @@ async def show_client_detail(
     else:
         expiry_str = "Бессрочно"
 
-    # Traffic progress bar (text-based)
-    bar = ""
-    if limit > 0:
-        pct = min(100, round(total_bytes / limit * 100))
-        filled = pct // 10
-        bar = f"\n{'█' * filled}{'░' * (10 - filled)} {pct}%"
+    if is_telemt:
+        up = format_bytes(c.get("traffic_up", 0))
+        down = format_bytes(c.get("traffic_down", 0))
+        total_bytes = c.get("traffic_up", 0) + c.get("traffic_down", 0)
+        total = format_bytes(total_bytes)
+        limit = c.get("traffic_limit", 0)
+        limit_str = format_bytes(limit) if limit > 0 else "∞"
+        bar = ""
+        if limit > 0:
+            pct = min(100, round(total_bytes / limit * 100))
+            filled = pct // 10
+            bar = f"\n{'█' * filled}{'░' * (10 - filled)} {pct}%"
+        traffic_block = f"Трафик: {total} / {limit_str}{bar}\n↑ {up}  ↓ {down}\n"
+    else:
+        traffic_block = "Трафик: только общий по прокси (Official C)\n<i>Поюзерные лимиты и статистика доступны на telemt (Rust)</i>\n"
 
     secret = esc(c.get("secret", "—"))
     tg_link = esc(c.get("tg_link", ""))
@@ -114,8 +123,7 @@ async def show_client_detail(
     text = (
         f"👤 <b>{esc(c.get('name', '—'))}</b>\n"
         f"Статус: {status}\n"
-        f"Трафик: {total} / {limit_str}{bar}\n"
-        f"↑ {up}  ↓ {down}\n"
+        f"{traffic_block}"
         f"Срок: {expiry_str}\n\n"
         f"Секрет:\n<code>{secret}</code>\n\n"
         f"Ссылка:\n<code>{tg_link}</code>"
@@ -124,16 +132,19 @@ async def show_client_detail(
     toggle_text = "⏸ Отключить" if enabled else "▶️ Включить"
     toggle_data = f"cl_toggle:{proxy_id}:{client_id}"
 
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [
+    rows: list[list[InlineKeyboardButton]] = []
+    if is_telemt:
+        rows.append([
             InlineKeyboardButton(text="⟳ Сброс трафика", callback_data=f"cl_reset:{proxy_id}:{client_id}"),
-        ],
+        ])
+    rows.extend([
         [
             InlineKeyboardButton(text=toggle_text, callback_data=toggle_data),
             InlineKeyboardButton(text="🗑 Удалить", callback_data=f"cl_del:{proxy_id}:{client_id}"),
         ],
         [InlineKeyboardButton(text="🔙 К клиентам", callback_data=f"clients:{proxy_id}")],
     ])
+    kb = InlineKeyboardMarkup(inline_keyboard=rows)
 
     await safe_edit_text(message, text, reply_markup=kb)
 
@@ -298,16 +309,26 @@ async def cb_add_client_start(cq: types.CallbackQuery, state: FSMContext) -> Non
     proxy_id = ids[0]
     await cq.answer()
 
-    await state.set_state(AddClient.name)
-    await state.update_data(proxy_id=proxy_id, msg_id=cq.message.message_id)
+    backend = "telemt"
+    try:
+        proxies = await panel.list_proxies()
+        p = next((x for x in proxies if x.get("id") == proxy_id), None)
+        if p and p.get("backend"):
+            backend = str(p["backend"])
+    except Exception:
+        pass
 
+    await state.set_state(AddClient.name)
+    await state.update_data(proxy_id=proxy_id, msg_id=cq.message.message_id, proxy_backend=backend)
+
+    total_steps = 3 if backend == "telemt" else 2
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="❌ Отмена", callback_data=f"px:{proxy_id}")],
     ])
     await safe_edit_text(
         cq.message,
         "➕ <b>Новый клиент</b>\n\n"
-        "Шаг 1/3 — Введите <b>имя</b> клиента:",
+        f"Шаг 1/{total_steps} — Введите <b>имя</b> клиента:",
         reply_markup=kb,
     )
 
@@ -332,8 +353,8 @@ async def fsm_name(msg: types.Message, state: FSMContext) -> None:
         await msg.answer("Сессия устарела. Начните заново через /start.")
         return
 
+    backend = data.get("proxy_backend", "telemt")
     await state.update_data(name=name)
-    await state.set_state(AddClient.traffic_limit)
 
     try:
         await msg.delete()
@@ -341,16 +362,35 @@ async def fsm_name(msg: types.Message, state: FSMContext) -> None:
         pass
 
     proxy_id = data["proxy_id"]
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="0 — безлимит", callback_data="fsm_limit:0")],
-        [InlineKeyboardButton(text="❌ Отмена", callback_data=f"px:{proxy_id}")],
-    ])
+    if backend != "telemt":
+        await state.update_data(traffic_limit=0.0)
+        await state.set_state(AddClient.expiry_days)
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="0 — бессрочно", callback_data="fsm_expiry:0")],
+            [
+                InlineKeyboardButton(text="30 дней", callback_data="fsm_expiry:30"),
+                InlineKeyboardButton(text="90 дней", callback_data="fsm_expiry:90"),
+            ],
+            [InlineKeyboardButton(text="❌ Отмена", callback_data=f"px:{proxy_id}")],
+        ])
+        prompt = (
+            f"➕ <b>Новый клиент:</b> {esc(name)}\n"
+            "<i>Official (C): лимиты трафика по клиентам доступны только на telemt (Rust).</i>\n\n"
+            "Шаг 2/2 — Срок действия (дни).\n"
+            "Введите число или нажмите кнопку:"
+        )
+    else:
+        await state.set_state(AddClient.traffic_limit)
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="0 — безлимит", callback_data="fsm_limit:0")],
+            [InlineKeyboardButton(text="❌ Отмена", callback_data=f"px:{proxy_id}")],
+        ])
+        prompt = (
+            f"➕ <b>Новый клиент:</b> {esc(name)}\n\n"
+            "Шаг 2/3 — Лимит трафика (GB, можно дробное, например 0.5).\n"
+            "Введите число или нажмите кнопку:"
+        )
 
-    prompt = (
-        f"➕ <b>Новый клиент:</b> {esc(name)}\n\n"
-        "Шаг 2/3 — Лимит трафика (GB, можно дробное, например 0.5).\n"
-        "Введите число или нажмите кнопку:"
-    )
     msg_id = data.get("msg_id")
     if msg_id and msg.bot:
         try:

@@ -96,6 +96,23 @@ func maskSecretArgs(args []string) string {
 				masked[i+1] = "***"
 			}
 			i++
+		} else if strings.Contains(masked[i], " -S ") {
+			// Mask inline -S <32-hex> flags inside shell scripts
+			parts := strings.Split(masked[i], " -S ")
+			for j := 1; j < len(parts); j++ {
+				tok := parts[j]
+				end := strings.IndexAny(tok, " \t\n")
+				if end == -1 {
+					end = len(tok)
+				}
+				secret := tok[:end]
+				if len(secret) > 6 {
+					parts[j] = secret[:6] + "***" + tok[end:]
+				} else {
+					parts[j] = "***" + tok[end:]
+				}
+			}
+			masked[i] = strings.Join(parts, " -S ")
 		}
 	}
 	return strings.Join(masked, " ")
@@ -451,6 +468,28 @@ func CollectTrafficOnce() {
 }
 
 func collectDockerStats(p *database.Proxy) {
+	if p.Backend == "official" {
+		deltaDown, deltaUp, ok := GetOfficialTrafficDelta(p.ID, p.Port)
+		if !ok || (deltaDown == 0 && deltaUp == 0) {
+			return
+		}
+		newDown := p.TrafficDown + deltaDown
+		newUp := p.TrafficUp + deltaUp
+		database.DB.Model(p).Updates(map[string]interface{}{
+			"traffic_down": newDown,
+			"traffic_up":   newUp,
+		})
+		if p.TrafficLimit > 0 && (newDown+newUp) >= p.TrafficLimit && p.Enabled {
+			database.DB.Model(p).Updates(map[string]interface{}{
+				"enabled": false, "container_id": "",
+			})
+			StopProxy(p.ID)
+			log.Printf("Proxy %d disabled: traffic limit exceeded (%d/%d)",
+				p.ID, newDown+newUp, p.TrafficLimit)
+		}
+		return
+	}
+
 	stats := GetContainerStats(p.ID)
 	rx := ParseNetBytes(stats.NetRx)
 	tx := ParseNetBytes(stats.NetTx)

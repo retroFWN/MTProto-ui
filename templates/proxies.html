@@ -25,6 +25,17 @@
             border-radius: 4px; font-size: 11px; font-weight: 600;
             background: rgba(16,185,129,.1); color: var(--success);
         }
+        .engine-note-badge {
+            display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
+            border-radius: 4px; font-size: 11px; font-weight: 600;
+            background: rgba(148,163,184,.12); color: var(--text-secondary);
+        }
+        .info-callout {
+            background: rgba(59,130,246,.08); border: 1px solid rgba(59,130,246,.25);
+            border-radius: 8px; padding: 10px 12px; font-size: 12px; line-height: 1.45;
+            color: var(--text-secondary); display: flex; gap: 8px; align-items: flex-start;
+        }
+        .info-callout i { color: var(--accent); margin-top: 2px; flex-shrink: 0; }
         .ip-list { font-size: 11px; color: var(--text-secondary); max-width: 150px; word-break: break-all; }
     </style>
 </head>
@@ -65,7 +76,7 @@
             <h3 data-i18n="modal_new_proxy"></h3>
             <div class="mb-3"><label data-i18n="label_name"></label><input type="text" id="proxyName" data-i18n-placeholder="placeholder_proxy_name"></div>
             <div class="mb-3"><label data-i18n="label_port"></label><input type="number" id="proxyPort" value="10443"></div>
-            <div class="mb-3"><label data-i18n="label_fake_tls_domain"></label><input type="text" id="proxyDomain" value="google.com"></div>
+            <div class="mb-3" id="proxyDomainGroup"><label data-i18n="label_fake_tls_domain"></label><input type="text" id="proxyDomain" value="google.com"></div>
             <div class="mb-3"><label data-i18n="label_ad_tag"></label><input type="text" id="proxyAdTag" data-i18n-placeholder="placeholder_ad_tag"></div>
             <div class="mb-4">
                 <label data-i18n="label_proxy_engine"></label>
@@ -94,7 +105,11 @@
             <h3 data-i18n="modal_add_client"></h3>
             <input type="hidden" id="clientProxyId">
             <div class="mb-3"><label data-i18n="label_client_name"></label><input type="text" id="clientName" data-i18n-placeholder="placeholder_client_name"></div>
-            <div class="mb-3"><label data-i18n="label_traffic_limit_gb"></label><input type="number" id="clientTrafficLimit" value="0" step="0.1" min="0"></div>
+            <div class="mb-3" id="addClientTrafficGroup"><label data-i18n="label_traffic_limit_gb"></label><input type="number" id="clientTrafficLimit" value="0" step="0.1" min="0"></div>
+            <div class="mb-3 info-callout" id="addClientOfficialNotice" style="display:none">
+                <i class="fas fa-info-circle"></i>
+                <span data-i18n="official_client_limit_notice"></span>
+            </div>
             <div class="mb-4">
                 <label data-i18n="label_expiry_days"></label>
                 <input type="number" id="clientExpiry" value="0" min="0">
@@ -120,7 +135,11 @@
             <input type="hidden" id="editClientId">
             <input type="hidden" id="editClientTrafficLimitOrigBytes" value="0">
             <div class="mb-3"><label data-i18n="label_client_name"></label><input type="text" id="editClientName"></div>
-            <div class="mb-3"><label data-i18n="label_traffic_limit_gb"></label><input type="number" id="editClientTrafficLimit" value="0" step="0.1" min="0"></div>
+            <div class="mb-3" id="editClientTrafficGroup"><label data-i18n="label_traffic_limit_gb"></label><input type="number" id="editClientTrafficLimit" value="0" step="0.1" min="0"></div>
+            <div class="mb-3 info-callout" id="editClientOfficialNotice" style="display:none">
+                <i class="fas fa-info-circle"></i>
+                <span data-i18n="official_client_limit_notice"></span>
+            </div>
             <div class="mb-4">
                 <label data-i18n="label_expiry_days"></label>
                 <input type="number" id="editClientExpiry" value="0" min="-1">
@@ -146,7 +165,7 @@
             <input type="hidden" id="editProxyId">
             <div class="mb-3"><label data-i18n="label_name"></label><input type="text" id="editProxyName"></div>
             <div class="mb-3"><label data-i18n="label_port"></label><input type="number" id="editProxyPort"></div>
-            <div class="mb-3"><label data-i18n="label_fake_tls_domain"></label><input type="text" id="editProxyDomain"></div>
+            <div class="mb-3" id="editProxyDomainGroup"><label data-i18n="label_fake_tls_domain"></label><input type="text" id="editProxyDomain"></div>
             <div class="mb-3"><label data-i18n="label_ad_tag"></label><input type="text" id="editProxyAdTag" data-i18n-placeholder="placeholder_ad_tag"></div>
             <div class="mb-4"><label data-i18n="label_traffic_limit"></label><input type="number" id="editProxyTrafficLimit" value="0"></div>
             <div class="flex gap-2" style="justify-content:flex-end">
@@ -212,10 +231,15 @@
         return t('time_day_ago', {n: Math.floor(diff/86400)});
     }
 
+    function syncCreateEngineFields(engine) {
+        document.getElementById('proxyDomainGroup').style.display = engine === 'telemt' ? '' : 'none';
+    }
+
     function selectEngine(el) {
         el.parentElement.querySelectorAll('.engine-btn').forEach(b => b.classList.remove('active'));
         el.classList.add('active');
         document.getElementById('proxyBackend').value = el.dataset.engine;
+        syncCreateEngineFields(el.dataset.engine);
     }
 
     async function loadProxies() {
@@ -260,8 +284,8 @@
                             <i class="fas fa-server text-xl" style="color:${running?'var(--success)':'var(--danger)'}"></i>
                             <div>
                                 <h3 class="font-bold text-lg">${esc(p.name)}</h3>
-                                <span class="text-sm" style="color:var(--text-secondary)">Port: ${p.port} | ${esc(p.fake_tls_domain)} | ${engineBadge} | ${badge}${p.ad_tag ? ' | <i class="fas fa-ad"></i> AD' : ''}</span>
-                                ${isTelemt && running ? ` <span class="live-badge"><i class="fas fa-chart-bar"></i> ${t('live_stats_badge')}</span>` : ''}
+                                <span class="text-sm" style="color:var(--text-secondary)">Port: ${p.port}${isTelemt ? ` | ${esc(p.fake_tls_domain)}` : ''} | ${engineBadge} | ${badge}${p.ad_tag ? ' | <i class="fas fa-ad"></i> AD' : ''}</span>
+                                ${isTelemt && running ? ` <span class="live-badge"><i class="fas fa-chart-bar"></i> ${t('live_stats_badge')}</span>` : (!isTelemt ? ` <span class="engine-note-badge"><i class="fas fa-info-circle"></i> ${t('official_total_badge')}</span>` : '')}
                             </div>
                         </div>
                         <div class="flex gap-2">
@@ -315,15 +339,26 @@
                     ? `<span class="badge badge-success">${t('client_active')}</span>`
                     : `<span class="badge badge-danger">${t('client_disabled')}</span>`;
 
-                const totalTraffic = c.traffic_up + c.traffic_down;
-                const trafficText = formatBytes(totalTraffic) + (c.traffic_limit > 0 ? ' / ' + formatBytes(c.traffic_limit) : '');
-                const limitText = c.traffic_limit > 0 ? '' : `<div style="color:var(--text-secondary);font-size:11px">${t('traffic_no_limit')}</div>`;
+                let trafficBlockHtml = '';
+                if (isTelemt) {
+                    const totalTraffic = c.traffic_up + c.traffic_down;
+                    const trafficText = formatBytes(totalTraffic) + (c.traffic_limit > 0 ? ' / ' + formatBytes(c.traffic_limit) : '');
+                    const limitText = c.traffic_limit > 0 ? '' : `<div style="color:var(--text-secondary);font-size:11px">${t('traffic_no_limit')}</div>`;
 
-                let progressHtml = '';
-                if (c.traffic_limit > 0) {
-                    const pct = Math.min(100, Math.round(totalTraffic / c.traffic_limit * 100));
-                    const color = pct >= 90 ? 'var(--danger)' : pct >= 70 ? 'var(--warning)' : 'var(--success)';
-                    progressHtml = `<div class="progress-bar"><div class="progress-bar-fill" style="width:${pct}%;background:${color}"></div></div>`;
+                    let progressHtml = '';
+                    if (c.traffic_limit > 0) {
+                        const pct = Math.min(100, Math.round(totalTraffic / c.traffic_limit * 100));
+                        const color = pct >= 90 ? 'var(--danger)' : pct >= 70 ? 'var(--warning)' : 'var(--success)';
+                        progressHtml = `<div class="progress-bar"><div class="progress-bar-fill" style="width:${pct}%;background:${color}"></div></div>`;
+                    }
+                    trafficBlockHtml = `
+                        <div class="stat-value-sm">${trafficText}</div>
+                        ${limitText}
+                        ${progressHtml}`;
+                } else {
+                    trafficBlockHtml = `
+                        <div class="stat-value-sm" style="color:var(--text-secondary)">${t('official_traffic_total_only')}</div>
+                        <div style="color:var(--text-secondary);font-size:11px">${t('official_traffic_hint')}</div>`;
                 }
 
                 // Live stats (telemt only)
@@ -372,9 +407,7 @@
                     <div class="${gridClass}">
                         <div class="client-card-stat">
                             <div class="stat-label">${t('client_traffic_label')}</div>
-                            <div class="stat-value-sm">${trafficText}</div>
-                            ${limitText}
-                            ${progressHtml}
+                            ${trafficBlockHtml}
                         </div>
                         <div class="client-card-stat">
                             <div class="stat-label">${t('client_expiry_label')}</div>
@@ -385,7 +418,7 @@
 
                     <div class="client-card-actions">
                         <button class="btn btn-outline btn-sm" data-copy="${esc(c.tg_link)}" onclick="copyFromAttr(this)"><i class="fas fa-link mr-1"></i>${t('btn_copy_link')}</button>
-                        <button class="btn btn-outline btn-sm" onclick="resetTraffic(${proxyId},${c.id})"><i class="fas fa-undo mr-1"></i>${t('btn_reset_traffic')}</button>
+                        ${isTelemt ? `<button class="btn btn-outline btn-sm" onclick="resetTraffic(${proxyId},${c.id})"><i class="fas fa-undo mr-1"></i>${t('btn_reset_traffic')}</button>` : ''}
                     </div>
                 </div>`;
             }
@@ -415,15 +448,21 @@
             document.querySelectorAll('.engine-btn').forEach(b => {
                 b.classList.toggle('active', b.dataset.engine === def);
             });
-        }).catch(() => {});
+            syncCreateEngineFields(def);
+        }).catch(() => {
+            syncCreateEngineFields(document.getElementById('proxyBackend').value);
+        });
         applyI18n();
         document.getElementById('createModal').classList.add('active');
     }
     function showAddClientModal(id) {
+        const isTelemt = (proxyMeta[id] && proxyMeta[id].backend === 'telemt');
         document.getElementById('clientProxyId').value = id;
         document.getElementById('clientName').value = '';
         document.getElementById('clientTrafficLimit').value = '0';
         document.getElementById('clientExpiry').value = '0';
+        document.getElementById('addClientTrafficGroup').style.display = isTelemt ? '' : 'none';
+        document.getElementById('addClientOfficialNotice').style.display = isTelemt ? 'none' : 'flex';
         applyI18n();
         document.getElementById('addClientModal').classList.add('active');
     }
@@ -457,6 +496,7 @@
         document.getElementById('editProxyDomain').value = p.fake_tls_domain;
         document.getElementById('editProxyAdTag').value = p.ad_tag || '';
         document.getElementById('editProxyTrafficLimit').value = p.traffic_total_limit || 0;
+        document.getElementById('editProxyDomainGroup').style.display = p.backend === 'telemt' ? '' : 'none';
         applyI18n();
         document.getElementById('editModal').classList.add('active');
     }
@@ -546,11 +586,14 @@
             const clients = await api(`/api/proxies/${proxyId}/clients`);
             const c = clients.find(x => x.id === clientId);
             if (!c) { toast('Client not found', 'error'); return; }
+            const isTelemt = (proxyMeta[proxyId] && proxyMeta[proxyId].backend === 'telemt');
             document.getElementById('editClientProxyId').value = proxyId;
             document.getElementById('editClientId').value = clientId;
             document.getElementById('editClientName').value = c.name;
-            document.getElementById('editClientTrafficLimitOrigBytes').value = c.traffic_limit || 0;
-            document.getElementById('editClientTrafficLimit').value = c.traffic_limit > 0 ? parseFloat((c.traffic_limit / 1024 / 1024 / 1024).toFixed(2)) : 0;
+            document.getElementById('editClientTrafficLimitOrigBytes').value = isTelemt ? (c.traffic_limit || 0) : 0;
+            document.getElementById('editClientTrafficLimit').value = (isTelemt && c.traffic_limit > 0) ? parseFloat((c.traffic_limit / 1024 / 1024 / 1024).toFixed(2)) : 0;
+            document.getElementById('editClientTrafficGroup').style.display = isTelemt ? '' : 'none';
+            document.getElementById('editClientOfficialNotice').style.display = isTelemt ? 'none' : 'flex';
             document.getElementById('editClientExpiry').value = 0;
             const info = document.getElementById('editClientExpiryInfo');
             if (c.expiry_time > 0) {

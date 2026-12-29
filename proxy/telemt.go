@@ -54,7 +54,7 @@ func generateConfigTOML(port int, clients []ClientEntry, domain string, adTag st
 	sb.WriteString("[general]\n")
 	sb.WriteString("use_middle_proxy = true\n")
 	if adTag != "" {
-		sb.WriteString(fmt.Sprintf("tag = %s\n", strconv.Quote(adTag)))
+		sb.WriteString(fmt.Sprintf("ad_tag = %s\n", strconv.Quote(adTag)))
 	}
 	sb.WriteString("log_level = \"normal\"\n\n")
 
@@ -76,7 +76,10 @@ func generateConfigTOML(port int, clients []ClientEntry, domain string, adTag st
 	sb.WriteString("[server.api]\n")
 	sb.WriteString("enabled = true\n")
 	sb.WriteString(fmt.Sprintf("listen = \"0.0.0.0:%d\"\n", TelemtAPIPort(port)))
-	sb.WriteString("whitelist = [\"127.0.0.0/8\", \"172.16.0.0/12\", \"10.0.0.0/8\", \"192.168.0.0/16\", \"::1/128\"]\n\n")
+	sb.WriteString("whitelist = [\"127.0.0.0/8\", \"172.16.0.0/12\", \"10.0.0.0/8\", \"192.168.0.0/16\", \"::1/128\"]\n")
+	sb.WriteString("minimal_runtime_enabled = true\n")
+	sb.WriteString("runtime_edge_enabled = true\n")
+	sb.WriteString("read_only = false\n\n")
 
 	sb.WriteString("[[server.listeners]]\n")
 	sb.WriteString("ip = \"0.0.0.0\"\n\n")
@@ -87,11 +90,35 @@ func generateConfigTOML(port int, clients []ClientEntry, domain string, adTag st
 	}
 	sb.WriteString(fmt.Sprintf("tls_domain = %s\n", strconv.Quote(domain)))
 	sb.WriteString("mask = true\n")
-	sb.WriteString("tls_emulation = true\n\n")
+	sb.WriteString("tls_emulation = true\n")
+	sb.WriteString("tls_front_dir = \"/etc/telemt/tlsfront\"\n\n")
 
 	sb.WriteString("[access.users]\n")
 	for _, cl := range clients {
 		sb.WriteString(fmt.Sprintf("user_%d = %s\n", cl.ID, strconv.Quote(ExtractKey(cl.Secret))))
+	}
+
+	var quotas, expirations []string
+	for _, cl := range clients {
+		if cl.TrafficLimit > 0 {
+			quotas = append(quotas, fmt.Sprintf("user_%d = %d", cl.ID, cl.TrafficLimit))
+		}
+		if cl.ExpiryTime > 0 {
+			exp := time.Unix(cl.ExpiryTime, 0).UTC().Format(time.RFC3339)
+			expirations = append(expirations, fmt.Sprintf("user_%d = %s", cl.ID, strconv.Quote(exp)))
+		}
+	}
+	if len(quotas) > 0 {
+		sb.WriteString("\n[access.user_data_quota]\n")
+		for _, q := range quotas {
+			sb.WriteString(q + "\n")
+		}
+	}
+	if len(expirations) > 0 {
+		sb.WriteString("\n[access.user_expirations]\n")
+		for _, e := range expirations {
+			sb.WriteString(e + "\n")
+		}
 	}
 
 	return sb.String()

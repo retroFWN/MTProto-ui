@@ -176,19 +176,26 @@ func telemtRemoveUser(apiPort int, username string) error {
 type telemtSummaryResponse struct {
 	OK   bool `json:"ok"`
 	Data struct {
-		UptimeSeconds    int   `json:"uptime_seconds"`
-		ConnectionsTotal int64 `json:"connections_total"`
-		ConfiguredUsers  int   `json:"configured_users"`
+		UptimeSeconds    float64 `json:"uptime_seconds"`
+		ConnectionsTotal int64   `json:"connections_total"`
+		ConfiguredUsers  int     `json:"configured_users"`
 	} `json:"data"`
+}
+
+type telemtConnectionsTotals struct {
+	CurrentConnections int64 `json:"current_connections"`
+	ActiveUsers        int   `json:"active_users"`
 }
 
 type telemtConnectionsResponse struct {
 	OK   bool `json:"ok"`
 	Data struct {
-		Totals struct {
-			CurrentConnections int64 `json:"current_connections"`
-			ActiveUsers        int   `json:"active_users"`
-		} `json:"totals"`
+		// Current telemt format: data.data.totals
+		Data *struct {
+			Totals telemtConnectionsTotals `json:"totals"`
+		} `json:"data"`
+		// Legacy telemt format: data.totals
+		Totals *telemtConnectionsTotals `json:"totals"`
 	} `json:"data"`
 }
 
@@ -217,7 +224,7 @@ func telemtGetSummary(apiPort int) (*ProxySummary, error) {
 	}
 
 	result := &ProxySummary{
-		UptimeSeconds:    summary.Data.UptimeSeconds,
+		UptimeSeconds:    int(summary.Data.UptimeSeconds),
 		ConnectionsTotal: summary.Data.ConnectionsTotal,
 		ConfiguredUsers:  summary.Data.ConfiguredUsers,
 	}
@@ -231,7 +238,11 @@ func telemtGetSummary(apiPort int) (*ProxySummary, error) {
 			if readErr == nil {
 				var conns telemtConnectionsResponse
 				if json.Unmarshal(body2, &conns) == nil && conns.OK {
-					result.CurrentConnections = conns.Data.Totals.CurrentConnections
+					if conns.Data.Data != nil {
+						result.CurrentConnections = conns.Data.Data.Totals.CurrentConnections
+					} else if conns.Data.Totals != nil {
+						result.CurrentConnections = conns.Data.Totals.CurrentConnections
+					}
 				}
 			}
 		}
