@@ -36,7 +36,6 @@
             color: var(--text-secondary); display: flex; gap: 8px; align-items: flex-start;
         }
         .info-callout i { color: var(--accent); margin-top: 2px; flex-shrink: 0; }
-        .ip-list { font-size: 11px; color: var(--text-secondary); max-width: 150px; word-break: break-all; }
     </style>
 </head>
 <body>
@@ -222,15 +221,6 @@
         return t('expiry_until', {date: dateStr});
     }
 
-    function formatRelativeTime(unix) {
-        if (!unix || unix === 0) return t('time_never');
-        const diff = Math.floor(Date.now() / 1000) - unix;
-        if (diff < 60) return t('time_just_now');
-        if (diff < 3600) return t('time_min_ago', {n: Math.floor(diff/60)});
-        if (diff < 86400) return t('time_hour_ago', {n: Math.floor(diff/3600)});
-        return t('time_day_ago', {n: Math.floor(diff/86400)});
-    }
-
     function syncCreateEngineFields(engine) {
         document.getElementById('proxyDomainGroup').style.display = engine === 'telemt' ? '' : 'none';
     }
@@ -245,6 +235,16 @@
     async function loadProxies() {
         try {
             const proxies = await api('/api/proxies');
+            const activeIds = new Set(proxies.map(p => String(p.id)));
+            for (const key of Object.keys(proxyMeta)) {
+                if (!activeIds.has(key)) {
+                    delete proxyMeta[key];
+                    delete proxyData[key];
+                    delete liveData[key];
+                    delete clientCache[key];
+                    openSections.delete(Number(key));
+                }
+            }
             const el = document.getElementById('proxies-list');
             if (proxies.length === 0) {
                 el.innerHTML = `<div class="card text-center py-12">
@@ -531,7 +531,8 @@
         try {
             await api(`/api/proxies/${id}`, { method: 'DELETE' });
             toast(t('toast_proxy_deleted'));
-            delete proxyData[id]; delete proxyMeta[id]; delete clientCache[id];
+            delete proxyData[id]; delete proxyMeta[id]; delete liveData[id]; delete clientCache[id];
+            openSections.delete(id);
             await loadProxies();
         } catch (e) { toast(e.message, 'error'); }
         actionInProgress = false;
@@ -645,9 +646,19 @@
     async function resetTraffic(pid, cid) { try { await api(`/api/proxies/${pid}/clients/${cid}/reset-traffic`, { method: 'POST' }); toast(t('toast_traffic_reset')); const m = proxyMeta[pid]||{}; loadClients(pid, m.backend, m.running); } catch (e) { toast(e.message, 'error'); } }
     async function deleteClient(pid, cid) { if (!confirm(t('confirm_delete_client'))) return; try { await api(`/api/proxies/${pid}/clients/${cid}`, { method: 'DELETE' }); toast(t('toast_deleted')); const m = proxyMeta[pid]||{}; loadClients(pid, m.backend, m.running); } catch (e) { toast(e.message, 'error'); } }
 
-    async function refresh() { await fetchLiveData(); await loadProxies(); }
+    let refreshInFlight = false;
+    async function refresh() {
+        if (refreshInFlight) return;
+        refreshInFlight = true;
+        try {
+            await fetchLiveData();
+            await loadProxies();
+        } finally {
+            refreshInFlight = false;
+        }
+    }
     refresh();
-    setInterval(refresh, 10000);
+    setInterval(() => { if (!document.hidden) refresh(); }, 10000);
     </script>
 </body>
 </html>

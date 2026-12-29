@@ -44,7 +44,6 @@ a { text-decoration: none; color: inherit; }
 .btn-primary:hover { background: var(--accent-hover); }
 .btn-success { background: var(--success); }
 .btn-danger { background: var(--danger); }
-.btn-warning { background: var(--warning); color: #000; }
 .btn-outline { background: transparent; border: 1px solid var(--border); color: var(--text-secondary); }
 .btn-outline:hover { border-color: var(--accent); color: var(--accent); }
 .btn-sm { padding: 6px 10px; font-size: 13px; }

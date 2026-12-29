@@ -64,6 +64,7 @@ const (
 	loginBlockDuration = 5 * time.Minute
 	loginAttemptWindow = 15 * time.Minute
 	loginCleanupEvery  = 5 * time.Minute
+	maxTrackedLoginIPs = 10000
 )
 
 type loginRateLimiter struct {
@@ -79,15 +80,42 @@ func newLoginRateLimiter() *loginRateLimiter {
 	}
 }
 
+func (l *loginRateLimiter) evictExpiredLocked(now time.Time) {
+	for ip, a := range l.attempts {
+		if now.After(a.blockedUntil) && now.Sub(a.lastAttempt) > loginAttemptWindow {
+			delete(l.attempts, ip)
+		}
+	}
+}
+
 func (l *loginRateLimiter) cleanupLocked(now time.Time) {
 	if now.Sub(l.lastCleanup) < loginCleanupEvery {
 		return
 	}
 	l.lastCleanup = now
+	l.evictExpiredLocked(now)
+}
+
+func (l *loginRateLimiter) ensureCapacityLocked(now time.Time) {
+	if len(l.attempts) < maxTrackedLoginIPs {
+		return
+	}
+	l.lastCleanup = now
+	l.evictExpiredLocked(now)
+	if len(l.attempts) < maxTrackedLoginIPs {
+		return
+	}
+	// Still full under flood: evict oldest unblocked entries (or oldest overall).
+	oldestIP := ""
+	var oldestTime time.Time
 	for ip, a := range l.attempts {
-		if now.After(a.blockedUntil) && now.Sub(a.lastAttempt) > loginAttemptWindow {
-			delete(l.attempts, ip)
+		if oldestIP == "" || a.lastAttempt.Before(oldestTime) {
+			oldestIP = ip
+			oldestTime = a.lastAttempt
 		}
+	}
+	if oldestIP != "" {
+		delete(l.attempts, oldestIP)
 	}
 }
 
@@ -125,6 +153,7 @@ func LoginRateLimit() gin.HandlerFunc {
 			limiter.mu.Lock()
 			a, exists := limiter.attempts[ip]
 			if !exists {
+				limiter.ensureCapacityLocked(now)
 				a = &loginAttempt{}
 				limiter.attempts[ip] = a
 			}

@@ -78,15 +78,17 @@ docker compose up -d --build --wait
 
 > :information_source: On first startup, the `telemt-local` (Rust proxy) image is automatically built from source — this may take a few minutes. The `--wait` flag waits until the panel passes its `/healthz` check. To skip building the Rust image, add `- SKIP_TELEMT_BUILD=1` under `environment:` in `docker-compose.yml`.
 
-### Option 2: Automated install script
+### Option 2: One-click install
 
 ```bash
-git clone https://github.com/retroFWN/MTProto-ui.git
-cd MTProto-ui
-sudo bash scripts/install.sh
+curl -fsSL https://raw.githubusercontent.com/retroFWN/MTProto-ui/main/scripts/install.sh | sudo bash
 ```
 
-The script installs Docker and the Compose plugin (if needed), copies files to `/opt/MTProto-ui`, builds `telemt-local`, and starts the panel.
+The script installs `curl`, `git`, Docker, and the Compose plugin (if needed), clones the project into `/opt/MTProto-ui`, builds `telemt-local`, and starts the panel (re-running updates the repo while preserving `data/`). To skip building the Rust image, pass `SKIP_TELEMT_BUILD=1`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/retroFWN/MTProto-ui/main/scripts/install.sh | sudo SKIP_TELEMT_BUILD=1 bash
+```
 
 ### Open the panel
 
@@ -124,7 +126,8 @@ http://YOUR_SERVER_IP:8080
 
 | Command | Description |
 |---|---|
-| `/start` | Main menu with inline proxy & client management |
+| `/start` | Language selection (RU / EN / ZH) on first run and main management menu |
+| `/lang` | Switch bot interface language (RU / EN / ZH) |
 | `/help` | Open main menu |
 
 Using the inline keyboard you can view proxy status, start/stop/restart proxies, list and create clients (with traffic limits & expiry), reset traffic, toggle enabled state, and delete clients.

@@ -187,7 +187,12 @@ var (
 		"https://api.ipify.org",
 		"https://icanhazip.com",
 	}
-	externalIPClient = &http.Client{Timeout: 3 * time.Second}
+	externalIPClient = &http.Client{
+		Timeout: 3 * time.Second,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+		},
+	}
 )
 
 // ResetExternalIPCache clears the cached detected external IP (useful in tests).
@@ -225,16 +230,6 @@ func detectExternalIP() string {
 		}
 	}
 	return "YOUR_SERVER_IP"
-}
-
-func GetEnabledSecrets(proxyID uint) []string {
-	var clients []Client
-	DB.Where("proxy_id = ? AND enabled = ?", proxyID, true).Find(&clients)
-	secrets := make([]string, 0, len(clients))
-	for _, c := range clients {
-		secrets = append(secrets, c.Secret)
-	}
-	return secrets
 }
 
 func GetEnabledClients(proxyID uint) []Client {

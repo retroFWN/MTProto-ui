@@ -133,9 +133,21 @@
         } catch (e) { console.error(e); }
     }
 
+    let statusInFlight = false;
+    let proxiesInFlight = false;
+    async function pollStatus() {
+        if (statusInFlight || document.hidden) return;
+        statusInFlight = true;
+        try { await loadStatus(); } finally { statusInFlight = false; }
+    }
+    async function pollProxies() {
+        if (proxiesInFlight || document.hidden) return;
+        proxiesInFlight = true;
+        try { await loadProxiesSummary(); } finally { proxiesInFlight = false; }
+    }
     loadStatus(); loadProxiesSummary();
-    setInterval(loadStatus, 5000);
-    setInterval(loadProxiesSummary, 10000);
+    setInterval(pollStatus, 5000);
+    setInterval(pollProxies, 10000);
     </script>
 </body>
 </html>

@@ -51,7 +51,7 @@ func sanitizeRedirectHost(hostHeader, fallbackDomain string) string {
 	return h
 }
 
-func autoStartBotIfEnabled(cfg *config.Config) {
+func autoStartBotIfEnabled(ctx context.Context, cfg *config.Config) {
 	if database.GetSetting("tg_bot_enabled") != "true" {
 		return
 	}
@@ -64,7 +64,14 @@ func autoStartBotIfEnabled(cfg *config.Config) {
 	botDir := filepath.Join(cfg.BaseDir, "bot")
 
 	// Small delay so the HTTP listener is ready before the bot calls the API.
-	time.Sleep(500 * time.Millisecond)
+	timer := time.NewTimer(500 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-timer.C:
+	}
+
 	if err := botmanager.Start(botDir, token, adminIDs, panelURL, cfg.SecretKey); err != nil {
 		log.Printf("Warning: failed to auto-start Telegram bot: %v", err)
 	}
@@ -183,7 +190,7 @@ func main() {
 
 		log.Printf("MTProxy Panel starting on https://:443 (custom certificate)")
 		log.Printf("Default username: %s", cfg.DefaultUser)
-		go autoStartBotIfEnabled(cfg)
+		go autoStartBotIfEnabled(bgCtx, cfg)
 
 		go func() {
 			if err := httpsSrv.ListenAndServeTLS(customCert, customKey); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -228,7 +235,7 @@ func main() {
 
 		log.Printf("MTProxy Panel starting on https://%s", domain)
 		log.Printf("Default username: %s", cfg.DefaultUser)
-		go autoStartBotIfEnabled(cfg)
+		go autoStartBotIfEnabled(bgCtx, cfg)
 
 		go func() {
 			if err := httpsSrv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -244,7 +251,7 @@ func main() {
 		log.Printf("MTProxy Panel starting on http://%s", addr)
 		log.Printf("Default username: %s", cfg.DefaultUser)
 		log.Printf("Tip: set PANEL_DOMAIN or panel_domain in settings to enable auto-SSL")
-		go autoStartBotIfEnabled(cfg)
+		go autoStartBotIfEnabled(bgCtx, cfg)
 
 		go func() {
 			if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -256,6 +263,7 @@ func main() {
 	// Wait for signal or fatal server error
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
 
 	exitCode := 0
 	select {
@@ -267,6 +275,7 @@ func main() {
 	}
 
 	bgCancel()
+	proxy.Shutdown()
 	_ = botmanager.Stop()
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)

@@ -15,12 +15,13 @@ RUN apk add --no-cache docker-cli docker-cli-buildx ca-certificates git python3 
 
 WORKDIR /app
 
+COPY --from=builder /build/bot/requirements.txt ./bot/requirements.txt
+RUN pip3 install --no-cache-dir --break-system-packages -r bot/requirements.txt
+
 COPY --from=builder /build/mtproxy-panel .
 COPY --from=builder /build/templates ./templates
 COPY --from=builder /build/static ./static
 COPY --from=builder /build/bot ./bot
-
-RUN pip3 install --no-cache-dir --break-system-packages -r bot/requirements.txt
 RUN mkdir -p /app/data
 
 COPY --from=builder /build/entrypoint.sh .

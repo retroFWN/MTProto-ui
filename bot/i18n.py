@@ -403,7 +403,9 @@ def _persist() -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = {str(k): v for k, v in _user_langs.items()}
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
     except Exception:
         pass
 

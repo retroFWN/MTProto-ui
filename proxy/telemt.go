@@ -1,12 +1,14 @@
 package proxy
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -229,10 +231,56 @@ func RemoveTelemtConfig(proxyID uint) {
 	}
 }
 
-// syncTelemtUsersAfterStart waits for the telemt API to become available,
-// then re-applies quotas and expiry for users that have them.
-// Config-loaded users have no limits; this removes+adds them with full settings.
-func syncTelemtUsersAfterStart(proxyPort int, clients []ClientEntry) {
+type telemtSyncEntry struct {
+	seq    uint64
+	cancel context.CancelFunc
+}
+
+var (
+	telemtSyncMu      sync.Mutex
+	telemtSyncSeq     uint64
+	telemtSyncCancels = map[uint]telemtSyncEntry{}
+)
+
+func cancelTelemtSync(proxyID uint) {
+	telemtSyncMu.Lock()
+	entry, ok := telemtSyncCancels[proxyID]
+	if ok {
+		delete(telemtSyncCancels, proxyID)
+	}
+	telemtSyncMu.Unlock()
+	if ok {
+		entry.cancel()
+	}
+}
+
+func cancelAllTelemtSyncs() {
+	telemtSyncMu.Lock()
+	entries := make([]telemtSyncEntry, 0, len(telemtSyncCancels))
+	for id, entry := range telemtSyncCancels {
+		entries = append(entries, entry)
+		delete(telemtSyncCancels, id)
+	}
+	telemtSyncMu.Unlock()
+	for _, entry := range entries {
+		entry.cancel()
+	}
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+// startTelemtSync cancels any previous sync for proxyID and starts a cancellable
+// background worker to re-apply per-user quotas/expirations once telemt API is ready.
+func startTelemtSync(proxyID uint, proxyPort int, clients []ClientEntry) {
 	hasLimits := false
 	for _, cl := range clients {
 		if cl.TrafficLimit > 0 || cl.ExpiryTime > 0 {
@@ -241,48 +289,82 @@ func syncTelemtUsersAfterStart(proxyPort int, clients []ClientEntry) {
 		}
 	}
 	if !hasLimits {
+		cancelTelemtSync(proxyID)
 		return
 	}
 
-	apiPort := TelemtAPIPort(proxyPort)
+	// Copy clients slice so caller mutations cannot race with the sync worker.
+	clientsCopy := make([]ClientEntry, len(clients))
+	copy(clientsCopy, clients)
 
-	// Wait for API with increasing backoff, retry up to 2 minutes
-	var ready bool
-	delays := []time.Duration{2, 2, 3, 3, 5, 5, 10, 10, 15, 15, 20, 30}
-	for _, d := range delays {
-		time.Sleep(d * time.Second)
-		if _, err := telemtListUsers(apiPort); err == nil {
-			ready = true
-			break
-		}
+	ctx, cancel := context.WithCancel(context.Background())
+
+	telemtSyncMu.Lock()
+	if prev, ok := telemtSyncCancels[proxyID]; ok {
+		prev.cancel()
 	}
-	if !ready {
-		log.Printf("ERROR: telemt API not ready after 2min for port %d — users have NO quotas/expiry!", proxyPort)
-		// Keep retrying in background every 30s for 10 more minutes
-		go func() {
-			for i := 0; i < 20; i++ {
-				time.Sleep(30 * time.Second)
-				if _, err := telemtListUsers(apiPort); err == nil {
-					log.Printf("telemt API finally ready for port %d, syncing users...", proxyPort)
-					applyUserSync(apiPort, proxyPort, clients)
-					return
-				}
+	telemtSyncSeq++
+	seq := telemtSyncSeq
+	telemtSyncCancels[proxyID] = telemtSyncEntry{seq: seq, cancel: cancel}
+	telemtSyncMu.Unlock()
+
+	go func() {
+		defer func() {
+			cancel()
+			telemtSyncMu.Lock()
+			if cur, ok := telemtSyncCancels[proxyID]; ok && cur.seq == seq {
+				delete(telemtSyncCancels, proxyID)
 			}
-			log.Printf("CRITICAL: telemt API never became ready for port %d after 12min", proxyPort)
+			telemtSyncMu.Unlock()
 		}()
-		return
-	}
-
-	applyUserSync(apiPort, proxyPort, clients)
+		syncTelemtUsersAfterStart(ctx, proxyPort, clientsCopy)
+	}()
 }
 
-func applyUserSync(apiPort, proxyPort int, clients []ClientEntry) {
+// syncTelemtUsersAfterStart waits for the telemt API to become available,
+// then re-applies quotas and expiry for users that have them.
+func syncTelemtUsersAfterStart(ctx context.Context, proxyPort int, clients []ClientEntry) {
+	apiPort := TelemtAPIPort(proxyPort)
+
+	// Wait for API with increasing backoff (up to ~2 minutes).
+	delays := []time.Duration{2, 2, 3, 3, 5, 5, 10, 10, 15, 15, 20, 30}
+	for _, d := range delays {
+		if !sleepWithContext(ctx, d*time.Second) {
+			return
+		}
+		if _, err := telemtListUsers(apiPort); err == nil {
+			applyUserSync(ctx, apiPort, proxyPort, clients)
+			return
+		}
+	}
+
+	log.Printf("ERROR: telemt API not ready after 2min for port %d — retrying for 10 more minutes", proxyPort)
+	for i := 0; i < 20; i++ {
+		if !sleepWithContext(ctx, 30*time.Second) {
+			return
+		}
+		if _, err := telemtListUsers(apiPort); err == nil {
+			log.Printf("telemt API finally ready for port %d, syncing users...", proxyPort)
+			applyUserSync(ctx, apiPort, proxyPort, clients)
+			return
+		}
+	}
+	log.Printf("CRITICAL: telemt API never became ready for port %d after 12min", proxyPort)
+}
+
+func applyUserSync(ctx context.Context, apiPort, proxyPort int, clients []ClientEntry) {
 	synced := 0
 	for _, cl := range clients {
+		if ctx.Err() != nil {
+			return
+		}
 		if cl.TrafficLimit > 0 || cl.ExpiryTime > 0 {
 			username := fmt.Sprintf("user_%d", cl.ID)
 			if err := telemtRemoveUser(apiPort, username); err != nil {
 				log.Printf("Warning: telemt remove %s failed during sync: %v", username, err)
+			}
+			if ctx.Err() != nil {
+				return
 			}
 			if err := telemtAddUser(apiPort, username, cl.Secret, 0, cl.TrafficLimit, cl.ExpiryTime); err != nil {
 				log.Printf("Warning: telemt add %s failed during sync: %v", username, err)

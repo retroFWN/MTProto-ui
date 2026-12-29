@@ -110,6 +110,20 @@ var (
 	officialPrev   = map[uint]officialStatsSnapshot{}
 )
 
+// ClearOfficialStats removes cached /stats baseline for a stopped or deleted proxy.
+func ClearOfficialStats(proxyID uint) {
+	officialPrevMu.Lock()
+	delete(officialPrev, proxyID)
+	officialPrevMu.Unlock()
+}
+
+// ClearAllOfficialStats clears all cached /stats baselines.
+func ClearAllOfficialStats() {
+	officialPrevMu.Lock()
+	clear(officialPrev)
+	officialPrevMu.Unlock()
+}
+
 // parseOfficialStats extracts byte and forwarded-message counters from /stats output.
 func parseOfficialStats(body string) (officialStatsSnapshot, bool) {
 	var snap officialStatsSnapshot
@@ -197,6 +211,8 @@ func fetchOfficialStats(proxyID uint, proxyPort int) (officialStatsSnapshot, boo
 					return snap, true
 				}
 			}
+		} else {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		}
 	}
 

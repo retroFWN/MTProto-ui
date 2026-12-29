@@ -36,9 +36,11 @@ class PanelAPI:
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
+            connector = aiohttp.TCPConnector(limit=10, ttl_dns_cache=300)
             self._session = aiohttp.ClientSession(
                 timeout=self._timeout,
                 headers=self._headers,
+                connector=connector,
             )
         return self._session
 
@@ -116,11 +118,6 @@ class PanelAPI:
         return await self._post(
             f"/bot/api/proxies/{proxy_id}/clients/{client_id}/reset-traffic"
         )
-
-    # --- Settings ---
-
-    async def get_settings(self) -> dict[str, str]:
-        return await self._get("/bot/api/settings")
 
 
 panel = PanelAPI()

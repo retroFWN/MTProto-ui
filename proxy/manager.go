@@ -46,11 +46,6 @@ func randomHex16() string {
 	return hex.EncodeToString(b)
 }
 
-// GenerateSecret creates a cryptographically random 32-hex-char (16-byte) secret.
-func GenerateSecret(_ string) string {
-	return randomHex16()
-}
-
 // GenerateSecretForBackend creates a secret appropriate for the target backend:
 //   - "telemt": true Fake-TLS secret: "ee" + 32-hex random key + hex(domain)
 //   - "official": 32-hex (16-byte) random key required by telegrammessenger/proxy
@@ -160,16 +155,25 @@ func StartProxy(proxyID uint, port int, clients []ClientEntry, domain string, ba
 
 	// For telemt: sync user quotas/expiry after container is ready
 	if backendID == "telemt" {
-		go syncTelemtUsersAfterStart(port, clients)
+		startTelemtSync(proxyID, port, clients)
 	}
 
 	return containerID, nil
 }
 
 func StopProxy(proxyID uint) {
+	cancelTelemtSync(proxyID)
+	ClearOfficialStats(proxyID)
 	name := ContainerName(proxyID)
 	_, _ = dockerCmd(10*time.Second, "stop", "-t", "2", name)
 	_, _ = dockerCmd(10*time.Second, "rm", "-f", name)
+}
+
+// Shutdown cancels background proxy sync goroutines and closes idle HTTP connections.
+func Shutdown() {
+	cancelAllTelemtSyncs()
+	ClearAllOfficialStats()
+	httpClient.CloseIdleConnections()
 }
 
 func RestartProxy(proxyID uint, port int, clients []ClientEntry, domain string, backendID string, adTag string) (string, error) {
@@ -207,29 +211,6 @@ type ContainerStatus struct {
 	Status    string `json:"status"`
 	StartedAt string `json:"started_at"`
 	Running   bool   `json:"running"`
-}
-
-func GetContainerStatus(proxyID uint) ContainerStatus {
-	name := ContainerName(proxyID)
-	out, err := dockerOutput(
-		5*time.Second,
-		"inspect", "--format",
-		"{{.State.Status}}|{{.State.StartedAt}}|{{.State.Running}}",
-		name,
-	)
-	if err != nil {
-		return ContainerStatus{Status: "stopped"}
-	}
-
-	parts := strings.Split(strings.TrimSpace(string(out)), "|")
-	status := ContainerStatus{Status: parts[0]}
-	if len(parts) > 1 {
-		status.StartedAt = parts[1]
-	}
-	if len(parts) > 2 {
-		status.Running = parts[2] == "true"
-	}
-	return status
 }
 
 // GetContainerStatuses inspects all given proxy containers in a single docker CLI call.

@@ -12,7 +12,14 @@ import (
 	"time"
 )
 
-var httpClient = &http.Client{Timeout: 5 * time.Second}
+var httpClient = &http.Client{
+	Timeout: 5 * time.Second,
+	Transport: &http.Transport{
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     60 * time.Second,
+	},
+}
 
 var DockerHostIP = "127.0.0.1"
 
@@ -134,6 +141,7 @@ func telemtAddUser(apiPort int, username, secret string, maxConns int, quotaByte
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusConflict {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		log.Printf("telemt add user %s: already exists (409)", username)
 		return nil
 	}
@@ -141,6 +149,7 @@ func telemtAddUser(apiPort int, username, secret string, maxConns int, quotaByte
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("telemt add user failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return nil
 }
 
@@ -162,12 +171,14 @@ func telemtRemoveUser(apiPort int, username string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return nil // already gone
 	}
 	if resp.StatusCode >= 400 {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("telemt remove user failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return nil
 }
 
@@ -245,6 +256,8 @@ func telemtGetSummary(apiPort int) (*ProxySummary, error) {
 					}
 				}
 			}
+		} else {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp2.Body, 4096))
 		}
 	}
 

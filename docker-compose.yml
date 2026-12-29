@@ -24,6 +24,7 @@ services:
       - PANEL_HOST=0.0.0.0
       - DOCKER_HOST_IP=host.docker.internal
       - DATA_HOST_PATH=${PWD}/data
+      - SKIP_TELEMT_BUILD=${SKIP_TELEMT_BUILD:-0}
       # - PANEL_DOMAIN=panel.example.com  # uncomment to enable auto-SSL
 
 networks:

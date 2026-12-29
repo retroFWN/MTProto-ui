@@ -78,15 +78,17 @@ docker compose up -d --build --wait
 
 > :information_source: При первом запуске автоматически соберётся образ `telemt-local` (Rust-прокси) из исходников — это может занять несколько минут. Команда `--wait` дождётся полной готовности панели (`/healthz`). Чтобы пропустить сборку Rust-образа, добавьте `- SKIP_TELEMT_BUILD=1` в `environment` в `docker-compose.yml`.
 
-### Вариант 2: Скрипт автоустановки
+### Вариант 2: Установка в 1 клик
 
 ```bash
-git clone https://github.com/retroFWN/MTProto-ui.git
-cd MTProto-ui
-sudo bash scripts/install.sh
+curl -fsSL https://raw.githubusercontent.com/retroFWN/MTProto-ui/main/scripts/install.sh | sudo bash
 ```
 
-Скрипт установит Docker и Compose-плагин (если отсутствуют), скопирует проект в `/opt/MTProto-ui`, соберёт `telemt-local` и запустит панель.
+Скрипт установит `curl`, `git`, Docker и Compose-плагин (если отсутствуют), склонирует проект в `/opt/MTProto-ui`, соберёт `telemt-local` и запустит панель (при повторном запуске обновит код, сохранив `data/`). Чтобы пропустить сборку Rust-образа, передайте `SKIP_TELEMT_BUILD=1`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/retroFWN/MTProto-ui/main/scripts/install.sh | sudo SKIP_TELEMT_BUILD=1 bash
+```
 
 ### Открыть панель
 
@@ -124,7 +126,8 @@ http://IP_СЕРВЕРА:8080
 
 | Команда | Описание |
 |---|---|
-| `/start` | Главное меню с inline-управлением прокси и клиентами |
+| `/start` | Выбор языка (RU / EN / ZH) при первом запуске и главное меню управления |
+| `/lang` | Сменить язык интерфейса бота (RU / EN / ZH) |
 | `/help` | Открыть главное меню |
 
 Через интерактивное меню доступны: просмотр статуса прокси, запуск/остановка/перезапуск, просмотр и добавление клиентов (с лимитом трафика и сроком действия), сброс трафика, включение/отключение и удаление клиентов.
