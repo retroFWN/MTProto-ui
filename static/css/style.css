@@ -59,6 +59,31 @@ input, select { background: var(--bg-primary); border: 1px solid var(--border); 
 input:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(59,130,246,.2); }
 label { display: block; font-size: 13px; color: var(--text-secondary); margin-bottom: 4px; }
 
+/* Custom file picker */
+.file-input-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; pointer-events: none; }
+.file-picker {
+    display: flex; align-items: center; gap: 10px; width: 100%;
+    background: var(--bg-primary); border: 1px dashed var(--border);
+    border-radius: 10px; padding: 6px 12px 6px 6px; margin-bottom: 0;
+    cursor: pointer; transition: border-color .2s, background .2s, box-shadow .2s;
+}
+.file-picker:hover, .file-picker.dragover { border-color: var(--accent); background: rgba(59,130,246,.06); }
+.file-picker.has-file { border-style: solid; border-color: rgba(34,197,94,.45); }
+.file-picker-btn {
+    display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
+    padding: 7px 12px; border-radius: 7px; font-size: 13px; font-weight: 500;
+    background: rgba(59,130,246,.15); color: var(--accent); border: 1px solid rgba(59,130,246,.3);
+    transition: background .2s, color .2s;
+}
+.file-picker:hover .file-picker-btn { background: var(--accent); color: #fff; }
+.file-picker.has-file .file-picker-btn { background: rgba(34,197,94,.15); color: var(--success); border-color: rgba(34,197,94,.35); }
+.file-picker.has-file:hover .file-picker-btn { background: var(--success); color: #fff; }
+.file-picker-name {
+    flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-size: 13px; color: var(--text-secondary);
+}
+.file-picker.has-file .file-picker-name { color: var(--text-primary); font-weight: 500; }
+
 /* Grid */
 .grid { display: grid; gap: 16px; }
 .grid-2 { grid-template-columns: repeat(2, 1fr); }

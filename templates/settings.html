@@ -111,11 +111,19 @@
                 <div class="grid grid-2 mb-3">
                     <div>
                         <label data-i18n="label_cert_file"></label>
-                        <input type="file" id="certFile" accept=".pem,.crt,.cer" style="padding:6px">
+                        <input type="file" id="certFile" accept=".pem,.crt,.cer" class="file-input-hidden" onchange="onFilePicked('certFile')">
+                        <label for="certFile" class="file-picker" id="certFilePicker">
+                            <span class="file-picker-btn"><i class="fas fa-certificate"></i> <span data-i18n="btn_choose_file"></span></span>
+                            <span class="file-picker-name" id="certFileName" data-i18n="no_file_chosen"></span>
+                        </label>
                     </div>
                     <div>
                         <label data-i18n="label_key_file"></label>
-                        <input type="file" id="keyFile" accept=".pem,.key" style="padding:6px">
+                        <input type="file" id="keyFile" accept=".pem,.key" class="file-input-hidden" onchange="onFilePicked('keyFile')">
+                        <label for="keyFile" class="file-picker" id="keyFilePicker">
+                            <span class="file-picker-btn"><i class="fas fa-key"></i> <span data-i18n="btn_choose_file"></span></span>
+                            <span class="file-picker-name" id="keyFileName" data-i18n="no_file_chosen"></span>
+                        </label>
                     </div>
                 </div>
                 <div style="display:flex;align-items:center;gap:12px">
@@ -163,7 +171,47 @@
     applyI18n();
     let selectedBackend = 'official';
 
-    function onLangChange() { applyI18n(); loadBackends(); loadBotStatus(); }
+    function onLangChange() { applyI18n(); onFilePicked('certFile'); onFilePicked('keyFile'); loadBackends(); loadBotStatus(); loadCertInfo(); }
+
+    function onFilePicked(inputId) {
+        const input = document.getElementById(inputId);
+        const picker = document.getElementById(inputId + 'Picker');
+        const nameEl = document.getElementById(inputId + 'Name');
+        if (!input || !picker || !nameEl) return;
+        if (input.files && input.files.length > 0) {
+            nameEl.textContent = input.files[0].name;
+            nameEl.title = input.files[0].name;
+            picker.classList.add('has-file');
+        } else {
+            nameEl.textContent = t('no_file_chosen');
+            nameEl.title = '';
+            picker.classList.remove('has-file');
+        }
+    }
+
+    function initFileDropZones() {
+        ['certFile', 'keyFile'].forEach(id => {
+            const picker = document.getElementById(id + 'Picker');
+            const input = document.getElementById(id);
+            if (!picker || !input) return;
+            ['dragenter', 'dragover'].forEach(evt => picker.addEventListener(evt, e => {
+                e.preventDefault();
+                picker.classList.add('dragover');
+            }));
+            ['dragleave', 'drop'].forEach(evt => picker.addEventListener(evt, e => {
+                e.preventDefault();
+                picker.classList.remove('dragover');
+            }));
+            picker.addEventListener('drop', e => {
+                if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+                    const dt = new DataTransfer();
+                    dt.items.add(e.dataTransfer.files[0]);
+                    input.files = dt.files;
+                    onFilePicked(id);
+                }
+            });
+        });
+    }
 
     async function loadBackends() {
         try {
@@ -361,6 +409,10 @@
             toast(t('ssl_cert_uploaded'));
             status.textContent = t('ssl_restart_needed');
             status.style.color = 'var(--warning)';
+            certInput.value = '';
+            keyInput.value = '';
+            onFilePicked('certFile');
+            onFilePicked('keyFile');
             loadCertInfo();
         } catch (e) { toast(e.message, 'error'); }
     }
@@ -374,6 +426,7 @@
         } catch (e) { toast(e.message, 'error'); }
     }
 
+    initFileDropZones();
     loadBackends();
     loadSettings();
     loadBotStatus();

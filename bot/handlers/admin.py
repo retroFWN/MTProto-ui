@@ -9,6 +9,7 @@ from aiogram.fsm.state import StatesGroup, State
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from api import panel
+from i18n import t
 from utils import esc, format_bytes, is_admin, parse_callback_ints, safe_edit_text
 
 router = Router()
@@ -21,24 +22,26 @@ MAX_EXPIRY_DAYS = 36500
 
 
 async def show_client_list(
-    message: types.Message | types.InaccessibleMessage | None, proxy_id: int
+    message: types.Message | types.InaccessibleMessage | None,
+    proxy_id: int,
+    user_id: int | None = None,
 ) -> None:
     """Render client list into the given message."""
     try:
         clients = await panel.list_clients(proxy_id)
     except Exception as e:
-        await safe_edit_text(message, f"❌ Ошибка: {esc(e)}")
+        await safe_edit_text(message, t(user_id, "error", err=esc(e)))
         return
 
     if not clients:
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="➕ Добавить клиента", callback_data=f"cl_add:{proxy_id}")],
-            [InlineKeyboardButton(text="🔙 К прокси", callback_data=f"px:{proxy_id}")],
+            [InlineKeyboardButton(text=t(user_id, "btn_add_client"), callback_data=f"cl_add:{proxy_id}")],
+            [InlineKeyboardButton(text=t(user_id, "btn_back_proxy"), callback_data=f"px:{proxy_id}")],
         ])
-        await safe_edit_text(message, "👥 Нет клиентов.", reply_markup=kb)
+        await safe_edit_text(message, t(user_id, "no_clients"), reply_markup=kb)
         return
 
-    text = "👥 <b>Клиенты</b>\n"
+    text = t(user_id, "clients_title")
     buttons = []
     for c in clients:
         icon = "✅" if c.get("enabled") else "⛔"
@@ -60,46 +63,49 @@ async def show_client_list(
             callback_data=f"cl:{proxy_id}:{cid}",
         )])
 
-    buttons.append([InlineKeyboardButton(text="➕ Добавить", callback_data=f"cl_add:{proxy_id}")])
-    buttons.append([InlineKeyboardButton(text="🔙 К прокси", callback_data=f"px:{proxy_id}")])
+    buttons.append([InlineKeyboardButton(text=t(user_id, "btn_add"), callback_data=f"cl_add:{proxy_id}")])
+    buttons.append([InlineKeyboardButton(text=t(user_id, "btn_back_proxy"), callback_data=f"px:{proxy_id}")])
 
     await safe_edit_text(message, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
 
 
 async def show_client_detail(
-    message: types.Message | types.InaccessibleMessage | None, proxy_id: int, client_id: int
+    message: types.Message | types.InaccessibleMessage | None,
+    proxy_id: int,
+    client_id: int,
+    user_id: int | None = None,
 ) -> None:
     """Render client detail into the given message."""
     try:
         clients = await panel.list_clients(proxy_id)
     except Exception as e:
-        await safe_edit_text(message, f"❌ Ошибка: {esc(e)}")
+        await safe_edit_text(message, t(user_id, "error", err=esc(e)))
         return
 
     c = next((x for x in clients if x.get("id") == client_id), None)
     if not c:
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔙 К клиентам", callback_data=f"clients:{proxy_id}")],
+            [InlineKeyboardButton(text=t(user_id, "btn_back_clients"), callback_data=f"clients:{proxy_id}")],
         ])
-        await safe_edit_text(message, "Клиент не найден.", reply_markup=kb)
+        await safe_edit_text(message, t(user_id, "client_not_found"), reply_markup=kb)
         return
 
     enabled = c.get("enabled", True)
-    status = "✅ Активен" if enabled else "⛔ Отключён"
+    status = t(user_id, "client_active") if enabled else t(user_id, "client_disabled")
     is_telemt = c.get("proxy_backend", "telemt") == "telemt"
 
     expiry = c.get("expiry_time", 0)
     if expiry and expiry > 0:
         now = int(datetime.now().timestamp())
         if expiry < now:
-            expiry_str = "❌ Истёк"
+            expiry_str = t(user_id, "expiry_expired")
         else:
             try:
                 expiry_str = datetime.fromtimestamp(expiry).strftime("%d.%m.%Y")
             except (OverflowError, OSError, ValueError):
                 expiry_str = str(expiry)
     else:
-        expiry_str = "Бессрочно"
+        expiry_str = t(user_id, "expiry_permanent")
 
     if is_telemt:
         up = format_bytes(c.get("traffic_up", 0))
@@ -113,48 +119,63 @@ async def show_client_detail(
             pct = min(100, round(total_bytes / limit * 100))
             filled = pct // 10
             bar = f"\n{'█' * filled}{'░' * (10 - filled)} {pct}%"
-        traffic_block = f"Трафик: {total} / {limit_str}{bar}\n↑ {up}  ↓ {down}\n"
+        traffic_block = t(
+            user_id, "traffic_telemt", total=total, limit=limit_str, bar=bar, up=up, down=down
+        )
     else:
-        traffic_block = "Трафик: только общий по прокси (Official C)\n<i>Поюзерные лимиты и статистика доступны на telemt (Rust)</i>\n"
+        traffic_block = t(user_id, "traffic_official")
 
     secret = esc(c.get("secret", "—"))
     tg_link = esc(c.get("tg_link", ""))
 
-    text = (
-        f"👤 <b>{esc(c.get('name', '—'))}</b>\n"
-        f"Статус: {status}\n"
-        f"{traffic_block}"
-        f"Срок: {expiry_str}\n\n"
-        f"Секрет:\n<code>{secret}</code>\n\n"
-        f"Ссылка:\n<code>{tg_link}</code>"
+    text = t(
+        user_id,
+        "client_detail",
+        name=esc(c.get("name", "—")),
+        status=status,
+        traffic_block=traffic_block,
+        expiry=expiry_str,
+        secret=secret,
+        tg_link=tg_link,
     )
 
-    toggle_text = "⏸ Отключить" if enabled else "▶️ Включить"
+    toggle_text = t(user_id, "btn_disable") if enabled else t(user_id, "btn_enable")
     toggle_data = f"cl_toggle:{proxy_id}:{client_id}"
 
     rows: list[list[InlineKeyboardButton]] = []
     if is_telemt:
         rows.append([
-            InlineKeyboardButton(text="⟳ Сброс трафика", callback_data=f"cl_reset:{proxy_id}:{client_id}"),
+            InlineKeyboardButton(text=t(user_id, "btn_reset_traffic"), callback_data=f"cl_reset:{proxy_id}:{client_id}"),
         ])
     rows.extend([
         [
             InlineKeyboardButton(text=toggle_text, callback_data=toggle_data),
-            InlineKeyboardButton(text="🗑 Удалить", callback_data=f"cl_del:{proxy_id}:{client_id}"),
+            InlineKeyboardButton(text=t(user_id, "btn_delete"), callback_data=f"cl_del:{proxy_id}:{client_id}"),
         ],
-        [InlineKeyboardButton(text="🔙 К клиентам", callback_data=f"clients:{proxy_id}")],
+        [InlineKeyboardButton(text=t(user_id, "btn_back_clients"), callback_data=f"clients:{proxy_id}")],
     ])
     kb = InlineKeyboardMarkup(inline_keyboard=rows)
 
     await safe_edit_text(message, text, reply_markup=kb)
 
 
-def _format_gb(value: float) -> str:
+def _format_gb(user_id: int | None, value: float) -> str:
     if value <= 0:
-        return "безлимит"
+        return t(user_id, "unlimited")
     if value == int(value):
         return f"{int(value)} GB"
     return f"{value:g} GB"
+
+
+def _expiry_kb(user_id: int | None, proxy_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=t(user_id, "btn_expiry_permanent"), callback_data="fsm_expiry:0")],
+        [
+            InlineKeyboardButton(text=t(user_id, "btn_days", n=30), callback_data="fsm_expiry:30"),
+            InlineKeyboardButton(text=t(user_id, "btn_days", n=90), callback_data="fsm_expiry:90"),
+        ],
+        [InlineKeyboardButton(text=t(user_id, "btn_cancel"), callback_data=f"px:{proxy_id}")],
+    ])
 
 
 # ── Callback Handlers ─────────────────────────────────────────────────────
@@ -162,30 +183,32 @@ def _format_gb(value: float) -> str:
 
 @router.callback_query(F.data.startswith("clients:"))
 async def cb_client_list(cq: types.CallbackQuery, state: FSMContext) -> None:
-    if not is_admin(cq.from_user.id if cq.from_user else None):
+    user_id = cq.from_user.id if cq.from_user else None
+    if not is_admin(user_id):
         await cq.answer("⛔", show_alert=True)
         return
     ids = parse_callback_ints(cq.data, 2)
     if not ids:
-        await cq.answer("Некорректный запрос", show_alert=True)
+        await cq.answer(t(user_id, "invalid_request"), show_alert=True)
         return
     await state.clear()
     await cq.answer()
-    await show_client_list(cq.message, ids[0])
+    await show_client_list(cq.message, ids[0], user_id)
 
 
 @router.callback_query(F.data.regexp(r"^cl:\d+:\d+$"))
 async def cb_client_detail(cq: types.CallbackQuery, state: FSMContext) -> None:
-    if not is_admin(cq.from_user.id if cq.from_user else None):
+    user_id = cq.from_user.id if cq.from_user else None
+    if not is_admin(user_id):
         await cq.answer("⛔", show_alert=True)
         return
     ids = parse_callback_ints(cq.data, 3)
     if not ids:
-        await cq.answer("Некорректный запрос", show_alert=True)
+        await cq.answer(t(user_id, "invalid_request"), show_alert=True)
         return
     await state.clear()
     await cq.answer()
-    await show_client_detail(cq.message, ids[0], ids[1])
+    await show_client_detail(cq.message, ids[0], ids[1], user_id)
 
 
 # ── Client Actions ────────────────────────────────────────────────────────
@@ -193,13 +216,14 @@ async def cb_client_detail(cq: types.CallbackQuery, state: FSMContext) -> None:
 
 @router.callback_query(F.data.startswith("cl_toggle:"))
 async def cb_client_toggle(cq: types.CallbackQuery) -> None:
-    if not is_admin(cq.from_user.id if cq.from_user else None):
+    user_id = cq.from_user.id if cq.from_user else None
+    if not is_admin(user_id):
         await cq.answer("⛔", show_alert=True)
         return
 
     ids = parse_callback_ints(cq.data, 3)
     if not ids:
-        await cq.answer("Некорректный запрос", show_alert=True)
+        await cq.answer(t(user_id, "invalid_request"), show_alert=True)
         return
     proxy_id, client_id = ids
 
@@ -207,85 +231,88 @@ async def cb_client_toggle(cq: types.CallbackQuery) -> None:
         clients = await panel.list_clients(proxy_id)
         c = next((x for x in clients if x.get("id") == client_id), None)
         if not c:
-            await cq.answer("Клиент не найден", show_alert=True)
+            await cq.answer(t(user_id, "client_not_found"), show_alert=True)
             return
         new_state = not c.get("enabled", True)
         await panel.update_client(proxy_id, client_id, enabled=new_state)
-        await cq.answer("✅ Включён" if new_state else "⏸ Отключён")
+        await cq.answer(t(user_id, "toast_enabled") if new_state else t(user_id, "toast_disabled"))
     except Exception as e:
         await cq.answer(f"❌ {e}", show_alert=True)
         return
 
-    await show_client_detail(cq.message, proxy_id, client_id)
+    await show_client_detail(cq.message, proxy_id, client_id, user_id)
 
 
 @router.callback_query(F.data.startswith("cl_reset:"))
 async def cb_client_reset(cq: types.CallbackQuery) -> None:
-    if not is_admin(cq.from_user.id if cq.from_user else None):
+    user_id = cq.from_user.id if cq.from_user else None
+    if not is_admin(user_id):
         await cq.answer("⛔", show_alert=True)
         return
 
     ids = parse_callback_ints(cq.data, 3)
     if not ids:
-        await cq.answer("Некорректный запрос", show_alert=True)
+        await cq.answer(t(user_id, "invalid_request"), show_alert=True)
         return
     proxy_id, client_id = ids
 
     try:
         await panel.reset_traffic(proxy_id, client_id)
-        await cq.answer("✅ Трафик сброшен")
+        await cq.answer(t(user_id, "toast_traffic_reset"))
     except Exception as e:
         await cq.answer(f"❌ {e}", show_alert=True)
         return
 
-    await show_client_detail(cq.message, proxy_id, client_id)
+    await show_client_detail(cq.message, proxy_id, client_id, user_id)
 
 
 @router.callback_query(F.data.startswith("cl_del:"))
 async def cb_client_delete_confirm(cq: types.CallbackQuery) -> None:
-    if not is_admin(cq.from_user.id if cq.from_user else None):
+    user_id = cq.from_user.id if cq.from_user else None
+    if not is_admin(user_id):
         await cq.answer("⛔", show_alert=True)
         return
     ids = parse_callback_ints(cq.data, 3)
     if not ids:
-        await cq.answer("Некорректный запрос", show_alert=True)
+        await cq.answer(t(user_id, "invalid_request"), show_alert=True)
         return
     proxy_id, client_id = ids
     await cq.answer()
 
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [
-            InlineKeyboardButton(text="✅ Да, удалить", callback_data=f"cl_delok:{proxy_id}:{client_id}"),
-            InlineKeyboardButton(text="❌ Отмена", callback_data=f"cl:{proxy_id}:{client_id}"),
+            InlineKeyboardButton(text=t(user_id, "btn_confirm_delete"), callback_data=f"cl_delok:{proxy_id}:{client_id}"),
+            InlineKeyboardButton(text=t(user_id, "btn_cancel"), callback_data=f"cl:{proxy_id}:{client_id}"),
         ],
     ])
     await safe_edit_text(
         cq.message,
-        "🗑 <b>Удалить клиента?</b>\n\nЭто действие необратимо.",
+        t(user_id, "confirm_delete_client"),
         reply_markup=kb,
     )
 
 
 @router.callback_query(F.data.startswith("cl_delok:"))
 async def cb_client_delete(cq: types.CallbackQuery) -> None:
-    if not is_admin(cq.from_user.id if cq.from_user else None):
+    user_id = cq.from_user.id if cq.from_user else None
+    if not is_admin(user_id):
         await cq.answer("⛔", show_alert=True)
         return
 
     ids = parse_callback_ints(cq.data, 3)
     if not ids:
-        await cq.answer("Некорректный запрос", show_alert=True)
+        await cq.answer(t(user_id, "invalid_request"), show_alert=True)
         return
     proxy_id, client_id = ids
 
     try:
         await panel.delete_client(proxy_id, client_id)
-        await cq.answer("✅ Удалён")
+        await cq.answer(t(user_id, "toast_deleted"))
     except Exception as e:
         await cq.answer(f"❌ {e}", show_alert=True)
         return
 
-    await show_client_list(cq.message, proxy_id)
+    await show_client_list(cq.message, proxy_id, user_id)
 
 
 # ── Add Client (FSM) ─────────────────────────────────────────────────────
@@ -299,12 +326,13 @@ class AddClient(StatesGroup):
 
 @router.callback_query(F.data.startswith("cl_add:"))
 async def cb_add_client_start(cq: types.CallbackQuery, state: FSMContext) -> None:
-    if not is_admin(cq.from_user.id if cq.from_user else None):
+    user_id = cq.from_user.id if cq.from_user else None
+    if not is_admin(user_id):
         await cq.answer("⛔", show_alert=True)
         return
     ids = parse_callback_ints(cq.data, 2)
     if not ids or not isinstance(cq.message, types.Message):
-        await cq.answer("Некорректный запрос", show_alert=True)
+        await cq.answer(t(user_id, "invalid_request"), show_alert=True)
         return
     proxy_id = ids[0]
     await cq.answer()
@@ -323,34 +351,34 @@ async def cb_add_client_start(cq: types.CallbackQuery, state: FSMContext) -> Non
 
     total_steps = 3 if backend == "telemt" else 2
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="❌ Отмена", callback_data=f"px:{proxy_id}")],
+        [InlineKeyboardButton(text=t(user_id, "btn_cancel"), callback_data=f"px:{proxy_id}")],
     ])
     await safe_edit_text(
         cq.message,
-        "➕ <b>Новый клиент</b>\n\n"
-        f"Шаг 1/{total_steps} — Введите <b>имя</b> клиента:",
+        t(user_id, "fsm_new_client_step1", steps=total_steps),
         reply_markup=kb,
     )
 
 
 @router.message(AddClient.name)
 async def fsm_name(msg: types.Message, state: FSMContext) -> None:
-    if not is_admin(msg.from_user.id if msg.from_user else None):
+    user_id = msg.from_user.id if msg.from_user else None
+    if not is_admin(user_id):
         return
 
     if not msg.text or not msg.text.strip():
-        await msg.answer("Имя не может быть пустым. Отправьте текстовое имя:")
+        await msg.answer(t(user_id, "fsm_empty_name"))
         return
 
     name = msg.text.strip()
     if len(name) > 128:
-        await msg.answer("Имя слишком длинное (максимум 128 символов). Попробуйте ещё раз:")
+        await msg.answer(t(user_id, "fsm_long_name"))
         return
 
     data = await state.get_data()
     if "proxy_id" not in data:
         await state.clear()
-        await msg.answer("Сессия устарела. Начните заново через /start.")
+        await msg.answer(t(user_id, "fsm_expired_session"))
         return
 
     backend = data.get("proxy_backend", "telemt")
@@ -365,31 +393,15 @@ async def fsm_name(msg: types.Message, state: FSMContext) -> None:
     if backend != "telemt":
         await state.update_data(traffic_limit=0.0)
         await state.set_state(AddClient.expiry_days)
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="0 — бессрочно", callback_data="fsm_expiry:0")],
-            [
-                InlineKeyboardButton(text="30 дней", callback_data="fsm_expiry:30"),
-                InlineKeyboardButton(text="90 дней", callback_data="fsm_expiry:90"),
-            ],
-            [InlineKeyboardButton(text="❌ Отмена", callback_data=f"px:{proxy_id}")],
-        ])
-        prompt = (
-            f"➕ <b>Новый клиент:</b> {esc(name)}\n"
-            "<i>Official (C): лимиты трафика по клиентам доступны только на telemt (Rust).</i>\n\n"
-            "Шаг 2/2 — Срок действия (дни).\n"
-            "Введите число или нажмите кнопку:"
-        )
+        kb = _expiry_kb(user_id, proxy_id)
+        prompt = t(user_id, "fsm_step2_official_expiry", name=esc(name))
     else:
         await state.set_state(AddClient.traffic_limit)
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="0 — безлимит", callback_data="fsm_limit:0")],
-            [InlineKeyboardButton(text="❌ Отмена", callback_data=f"px:{proxy_id}")],
+            [InlineKeyboardButton(text=t(user_id, "btn_limit_unlimited"), callback_data="fsm_limit:0")],
+            [InlineKeyboardButton(text=t(user_id, "btn_cancel"), callback_data=f"px:{proxy_id}")],
         ])
-        prompt = (
-            f"➕ <b>Новый клиент:</b> {esc(name)}\n\n"
-            "Шаг 2/3 — Лимит трафика (GB, можно дробное, например 0.5).\n"
-            "Введите число или нажмите кнопку:"
-        )
+        prompt = t(user_id, "fsm_step2_traffic", name=esc(name))
 
     msg_id = data.get("msg_id")
     if msg_id and msg.bot:
@@ -408,17 +420,18 @@ async def fsm_name(msg: types.Message, state: FSMContext) -> None:
 
 @router.callback_query(F.data.startswith("fsm_limit:"))
 async def fsm_limit_btn(cq: types.CallbackQuery, state: FSMContext) -> None:
-    if not is_admin(cq.from_user.id if cq.from_user else None):
-        await cq.answer("⛔ Нет доступа", show_alert=True)
+    user_id = cq.from_user.id if cq.from_user else None
+    if not is_admin(user_id):
+        await cq.answer(t(user_id, "no_access_short"), show_alert=True)
         return
     ids = parse_callback_ints(cq.data, 2)
     if not ids:
-        await cq.answer("Некорректный запрос", show_alert=True)
+        await cq.answer(t(user_id, "invalid_request"), show_alert=True)
         return
     data = await state.get_data()
     if "proxy_id" not in data or "name" not in data:
         await state.clear()
-        await cq.answer("Сессия устарела. Начните заново.", show_alert=True)
+        await cq.answer(t(user_id, "fsm_expired_session_short"), show_alert=True)
         return
 
     await cq.answer()
@@ -427,31 +440,21 @@ async def fsm_limit_btn(cq: types.CallbackQuery, state: FSMContext) -> None:
     await state.set_state(AddClient.expiry_days)
 
     proxy_id = data["proxy_id"]
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="0 — бессрочно", callback_data="fsm_expiry:0")],
-        [
-            InlineKeyboardButton(text="30 дней", callback_data="fsm_expiry:30"),
-            InlineKeyboardButton(text="90 дней", callback_data="fsm_expiry:90"),
-        ],
-        [InlineKeyboardButton(text="❌ Отмена", callback_data=f"px:{proxy_id}")],
-    ])
     await safe_edit_text(
         cq.message,
-        f"➕ <b>Новый клиент:</b> {esc(data['name'])}\n"
-        f"Лимит: {_format_gb(value)}\n\n"
-        "Шаг 3/3 — Срок действия (дни).\n"
-        "Введите число или нажмите кнопку:",
-        reply_markup=kb,
+        t(user_id, "fsm_step3_expiry", name=esc(data["name"]), limit=_format_gb(user_id, value)),
+        reply_markup=_expiry_kb(user_id, proxy_id),
     )
 
 
 @router.message(AddClient.traffic_limit)
 async def fsm_traffic(msg: types.Message, state: FSMContext) -> None:
-    if not is_admin(msg.from_user.id if msg.from_user else None):
+    user_id = msg.from_user.id if msg.from_user else None
+    if not is_admin(user_id):
         return
 
     if not msg.text:
-        await msg.answer("Введите число (GB). Например: 5 или 0.5")
+        await msg.answer(t(user_id, "fsm_bad_traffic"))
         return
 
     raw = msg.text.strip().replace(",", ".")
@@ -460,13 +463,13 @@ async def fsm_traffic(msg: types.Message, state: FSMContext) -> None:
         if not math.isfinite(value) or value < 0 or value > MAX_TRAFFIC_GB:
             raise ValueError("out of range")
     except ValueError:
-        await msg.answer("Введите неотрицательное число (GB). Например: 5 или 0.5")
+        await msg.answer(t(user_id, "fsm_bad_traffic"))
         return
 
     data = await state.get_data()
     if "proxy_id" not in data or "name" not in data:
         await state.clear()
-        await msg.answer("Сессия устарела. Начните заново через /start.")
+        await msg.answer(t(user_id, "fsm_expired_session"))
         return
 
     try:
@@ -478,20 +481,8 @@ async def fsm_traffic(msg: types.Message, state: FSMContext) -> None:
     await state.set_state(AddClient.expiry_days)
 
     proxy_id = data["proxy_id"]
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="0 — бессрочно", callback_data="fsm_expiry:0")],
-        [
-            InlineKeyboardButton(text="30 дней", callback_data="fsm_expiry:30"),
-            InlineKeyboardButton(text="90 дней", callback_data="fsm_expiry:90"),
-        ],
-        [InlineKeyboardButton(text="❌ Отмена", callback_data=f"px:{proxy_id}")],
-    ])
-    prompt = (
-        f"➕ <b>Новый клиент:</b> {esc(data['name'])}\n"
-        f"Лимит: {_format_gb(value)}\n\n"
-        "Шаг 3/3 — Срок действия (дни).\n"
-        "Введите число или нажмите кнопку:"
-    )
+    kb = _expiry_kb(user_id, proxy_id)
+    prompt = t(user_id, "fsm_step3_expiry", name=esc(data["name"]), limit=_format_gb(user_id, value))
     msg_id = data.get("msg_id")
     if msg_id and msg.bot:
         try:
@@ -509,32 +500,34 @@ async def fsm_traffic(msg: types.Message, state: FSMContext) -> None:
 
 @router.callback_query(F.data.startswith("fsm_expiry:"))
 async def fsm_expiry_btn(cq: types.CallbackQuery, state: FSMContext) -> None:
-    if not is_admin(cq.from_user.id if cq.from_user else None):
-        await cq.answer("⛔ Нет доступа", show_alert=True)
+    user_id = cq.from_user.id if cq.from_user else None
+    if not is_admin(user_id):
+        await cq.answer(t(user_id, "no_access_short"), show_alert=True)
         return
     ids = parse_callback_ints(cq.data, 2)
     if not ids:
-        await cq.answer("Некорректный запрос", show_alert=True)
+        await cq.answer(t(user_id, "invalid_request"), show_alert=True)
         return
     data = await state.get_data()
     if "proxy_id" not in data or "name" not in data:
         await state.clear()
-        await cq.answer("Сессия устарела. Начните заново.", show_alert=True)
+        await cq.answer(t(user_id, "fsm_expired_session_short"), show_alert=True)
         return
 
     await cq.answer()
     value = min(MAX_EXPIRY_DAYS, max(0, ids[0]))
     await state.clear()
-    await _create_client(cq.message, data, value)
+    await _create_client(cq.message, data, value, user_id=user_id)
 
 
 @router.message(AddClient.expiry_days)
 async def fsm_expiry(msg: types.Message, state: FSMContext) -> None:
-    if not is_admin(msg.from_user.id if msg.from_user else None):
+    user_id = msg.from_user.id if msg.from_user else None
+    if not is_admin(user_id):
         return
 
     if not msg.text:
-        await msg.answer("Введите число дней. Например: 30")
+        await msg.answer(t(user_id, "fsm_bad_expiry", max_days=MAX_EXPIRY_DAYS))
         return
 
     try:
@@ -542,13 +535,13 @@ async def fsm_expiry(msg: types.Message, state: FSMContext) -> None:
         if value < 0 or value > MAX_EXPIRY_DAYS:
             raise ValueError("out of range")
     except ValueError:
-        await msg.answer(f"Введите целое число дней (0–{MAX_EXPIRY_DAYS}). Например: 30")
+        await msg.answer(t(user_id, "fsm_bad_expiry", max_days=MAX_EXPIRY_DAYS))
         return
 
     data = await state.get_data()
     if "proxy_id" not in data or "name" not in data:
         await state.clear()
-        await msg.answer("Сессия устарела. Начните заново через /start.")
+        await msg.answer(t(user_id, "fsm_expired_session"))
         return
 
     try:
@@ -557,7 +550,7 @@ async def fsm_expiry(msg: types.Message, state: FSMContext) -> None:
         pass
 
     await state.clear()
-    await _create_client(msg, data, value, edit_msg_id=data.get("msg_id"))
+    await _create_client(msg, data, value, edit_msg_id=data.get("msg_id"), user_id=user_id)
 
 
 async def _create_client(
@@ -565,6 +558,7 @@ async def _create_client(
     data: dict,
     expiry_days: int,
     edit_msg_id: int | None = None,
+    user_id: int | None = None,
 ) -> None:
     proxy_id = data["proxy_id"]
     name = data["name"]
@@ -575,9 +569,9 @@ async def _create_client(
         result = await panel.create_client(proxy_id, name, traffic_bytes, expiry_days)
     except Exception as e:
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔙 К прокси", callback_data=f"px:{proxy_id}")],
+            [InlineKeyboardButton(text=t(user_id, "btn_back_proxy"), callback_data=f"px:{proxy_id}")],
         ])
-        text = f"❌ Ошибка: {esc(e)}"
+        text = t(user_id, "error", err=esc(e))
         if edit_msg_id and isinstance(msg_or_target, types.Message) and msg_or_target.bot:
             try:
                 await msg_or_target.bot.edit_message_text(
@@ -597,21 +591,22 @@ async def _create_client(
     secret = esc(result.get("secret", "—"))
     tg_link = esc(result.get("tg_link", ""))
     cid = result.get("id")
-    limit_str = _format_gb(traffic_gb)
-    expiry_str = f"{expiry_days} дней" if expiry_days > 0 else "бессрочно"
+    limit_str = _format_gb(user_id, traffic_gb)
+    expiry_str = t(user_id, "days_value", n=expiry_days) if expiry_days > 0 else t(user_id, "permanent")
 
-    text = (
-        f"✅ <b>Клиент создан!</b>\n\n"
-        f"Имя: <b>{esc(name)}</b>\n"
-        f"Лимит: {limit_str}\n"
-        f"Срок: {expiry_str}\n\n"
-        f"Секрет:\n<code>{secret}</code>\n\n"
-        f"Ссылка:\n<code>{tg_link}</code>"
+    text = t(
+        user_id,
+        "client_created",
+        name=esc(name),
+        limit=limit_str,
+        expiry=expiry_str,
+        secret=secret,
+        tg_link=tg_link,
     )
 
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="👤 К клиенту", callback_data=f"cl:{proxy_id}:{cid}")],
-        [InlineKeyboardButton(text="👥 Все клиенты", callback_data=f"clients:{proxy_id}")],
+        [InlineKeyboardButton(text=t(user_id, "btn_to_client"), callback_data=f"cl:{proxy_id}:{cid}")],
+        [InlineKeyboardButton(text=t(user_id, "btn_all_clients"), callback_data=f"clients:{proxy_id}")],
     ])
 
     if edit_msg_id and isinstance(msg_or_target, types.Message) and msg_or_target.bot:
